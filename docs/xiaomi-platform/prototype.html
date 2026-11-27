@@ -1,0 +1,627 @@
+<style>
+#jianjia-prototype {
+  color-scheme: light dark;
+  --jj-bg: light-dark(#f5f7f8, #15191d);
+  --jj-panel: light-dark(#ffffff, #1d2328);
+  --jj-ink: light-dark(#202a32, #e8eef1);
+  --jj-sub: light-dark(#66757e, #a5b3bb);
+  --jj-line: light-dark(#e5eaed, #333e46);
+  --jj-brand: light-dark(#087f6c, #6bdbc1);
+  --jj-soft: light-dark(#e5f3ee, #183d34);
+  --jj-selected: light-dark(#f0f5f3, #253630);
+  --jj-warning: light-dark(#996018, #f3c77c);
+  --jj-scrim: light-dark(#162b3c59, #050c1480);
+  --jj-radius: 14px;
+  font: 400 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--jj-ink);
+  background: var(--jj-bg);
+  width: 100%;
+  isolation: isolate;
+  position: relative;
+}
+#jianjia-prototype * { box-sizing: border-box; }
+#jianjia-prototype [hidden] { display: none !important; }
+#jianjia-prototype button, #jianjia-prototype input, #jianjia-prototype select { font: inherit; }
+#jianjia-prototype button { cursor: pointer; }
+#jianjia-prototype button:disabled { cursor: not-allowed; opacity: .48; }
+#jianjia-prototype button:focus-visible, #jianjia-prototype input:focus-visible, #jianjia-prototype select:focus-visible { outline: 3px solid var(--jj-brand); outline-offset: 3px; }
+#jianjia-prototype h1, #jianjia-prototype h2, #jianjia-prototype h3, #jianjia-prototype p { margin: 0; }
+#jianjia-prototype h1 { font-size: 23px; font-weight: 600; letter-spacing: -.6px; }
+#jianjia-prototype h2 { font-size: 18px; font-weight: 600; }
+#jianjia-prototype h3 { font-size: 15px; font-weight: 600; }
+#jianjia-prototype .jj-shell { display: grid; grid-template-columns: 154px minmax(0, 1fr); min-height: 640px; }
+#jianjia-prototype .jj-side { background: var(--jj-panel); border-right: 1px solid var(--jj-line); padding: 27px 14px 19px; display: flex; flex-direction: column; gap: 28px; }
+#jianjia-prototype .jj-brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; font-size: 23px; font-weight: 600; letter-spacing: 1px; }
+#jianjia-prototype .jj-brand-symbol { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: var(--jj-brand); color: light-dark(#fff, #102b24); }
+#jianjia-prototype .jj-brand-symbol i { width: 20px; height: 20px; }
+#jianjia-prototype .jj-nav { display: flex; flex-direction: column; gap: 6px; }
+#jianjia-prototype .jj-nav button { border: 0; background: transparent; text-align: left; padding: 11px 12px; border-radius: 8px; color: var(--jj-sub); display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+#jianjia-prototype .jj-nav button[aria-current=page] { background: var(--jj-soft); color: var(--jj-brand); font-weight: 600; }
+#jianjia-prototype .jj-nav i { width: 17px; height: 17px; flex: 0 0 auto; }
+#jianjia-prototype .jj-side-bottom { margin-top: auto; font-size: 12px; color: var(--jj-sub); padding: 10px 7px 0; }
+#jianjia-prototype .jj-side-bottom strong { display: block; color: var(--jj-ink); font-size: 14px; font-weight: 500; margin-bottom: 5px; }
+#jianjia-prototype .jj-meter { height: 5px; background: var(--jj-line); border-radius: 5px; margin: 10px 0 7px; overflow: hidden; }
+#jianjia-prototype .jj-meter span { display: block; height: 100%; width: 43%; background: var(--jj-brand); }
+#jianjia-prototype .jj-main { min-width: 0; padding: 27px 25px 22px; }
+#jianjia-prototype .jj-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding-bottom: 23px; }
+#jianjia-prototype .jj-top p { color: var(--jj-sub); margin-top: 5px; }
+#jianjia-prototype .jj-preview { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--jj-sub); padding: 6px 9px; border: 1px solid var(--jj-line); border-radius: 6px; white-space: nowrap; }
+#jianjia-prototype .jj-preview i { width: 13px; height: 13px; }
+#jianjia-prototype .jj-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+#jianjia-prototype .jj-spread { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
+#jianjia-prototype .jj-muted { color: var(--jj-sub); }
+#jianjia-prototype .jj-small { font-size: 12px; }
+#jianjia-prototype .jj-pill { display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; padding: 3px 7px; font-size: 12px; color: var(--jj-brand); background: var(--jj-soft); white-space: nowrap; }
+#jianjia-prototype .jj-pill.neutral { color: var(--jj-sub); background: var(--jj-bg); }
+#jianjia-prototype .jj-pill.warning { color: var(--jj-warning); background: color-mix(in srgb, var(--jj-warning) 9%, var(--jj-panel)); }
+#jianjia-prototype .jj-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 37px; padding: 7px 13px; border: 1px solid var(--jj-line); border-radius: 8px; background: var(--jj-panel); color: var(--jj-ink); }
+#jianjia-prototype .jj-button.primary { background: var(--jj-brand); border-color: var(--jj-brand); color: light-dark(#fff, #102b24); }
+#jianjia-prototype .jj-button.small { min-height: 31px; padding: 5px 9px; font-size: 12px; }
+#jianjia-prototype .jj-button i { width: 16px; height: 16px; }
+#jianjia-prototype .jj-button:hover, #jianjia-prototype .jj-choice:hover { filter: brightness(.95); }
+#jianjia-prototype .jj-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+#jianjia-prototype .jj-tabs button { padding: 7px 13px; border: 0; border-radius: 7px; background: transparent; color: var(--jj-sub); }
+#jianjia-prototype .jj-tabs button[aria-pressed=true] { color: var(--jj-ink); background: var(--jj-panel); box-shadow: 0 1px 3px #0000000a; font-weight: 500; }
+#jianjia-prototype .jj-toolbar { margin-bottom: 17px; }
+#jianjia-prototype .jj-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+#jianjia-prototype .jj-device { overflow: hidden; border: 1px solid var(--jj-line); border-radius: var(--jj-radius); background: var(--jj-panel); }
+#jianjia-prototype .jj-open-camera { display: block; width: 100%; padding: 0; border: 0; text-align: left; background: transparent; color: inherit; }
+#jianjia-prototype .jj-scene { position: relative; isolation: isolate; aspect-ratio: 16/9; overflow: hidden; background: linear-gradient(180deg,#cac9bc 0%,#dfded0 69%,#b6a591 69%); color: #fff; }
+#jianjia-prototype .jj-scene::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg,#10252518,transparent 42%,#13212161); pointer-events: none; z-index: 3; }
+#jianjia-prototype .jj-scene.remote { background: linear-gradient(180deg,#b8bfc1 0%,#d1d5d3 70%,#aea89b 70%); }
+#jianjia-prototype .jj-scene.shared { background: linear-gradient(180deg,#c4c6b8 0%,#dcddcd 70%,#afad9b 70%); }
+#jianjia-prototype .jj-window { position: absolute; left: 14%; top: 13%; width: 27%; height: 46%; background: repeating-linear-gradient(90deg,transparent 0 47%,#c3c9c2 47% 52%,transparent 52% 100%),linear-gradient(150deg,#b1c0c0,#e9e9dc); border: 5px solid #b9beb7; box-shadow: 9px 6px 0 #ffffff24; }
+#jianjia-prototype .jj-couch { position: absolute; width: 42%; height: 25%; left: 45%; top: 57%; border-radius: 8px 8px 3px 3px; background: #82928c; box-shadow: inset 0 -10px 0 #536d6557,0 10px 10px #15272c22; }
+#jianjia-prototype .jj-couch::before { content: ""; position: absolute; top: -13%; left: 7%; width: 42%; height: 50%; border-radius: 4px; background: #a3aca3; box-shadow: 56px 0 0 #939f94; }
+#jianjia-prototype .jj-table { position: absolute; top: 80%; left: 26%; height: 7%; width: 35%; background: #b59a76; border-radius: 50%; box-shadow: 0 10px 0 -4px #8d7a63; }
+#jianjia-prototype .jj-plant { position: absolute; left: 8%; bottom: 20%; width: 9%; height: 27%; background: radial-gradient(ellipse at 60% 20%,#718875 0 27%,transparent 30%),radial-gradient(ellipse at 20% 40%,#607c63 0 25%,transparent 28%),linear-gradient(90deg,transparent 48%,#6d7b5b 48% 53%,transparent 53%); }
+#jianjia-prototype .jj-plant::after { content: ""; position: absolute; bottom: -10%; left: 15%; width: 70%; height: 35%; background: #a3927f; border-radius: 1px 1px 7px 7px; }
+#jianjia-prototype .jj-scene.remote .jj-couch { background: #6d7f86; left: 48%; width: 39%; }
+#jianjia-prototype .jj-scene.shared .jj-couch { background: #96937b; }
+#jianjia-prototype .jj-scene.kitchen .jj-couch { border-radius: 0; height: 21%; top: 63%; background: #c2c3b4; box-shadow: inset 0 6px 0 #949787; }
+#jianjia-prototype .jj-scene.kitchen .jj-couch::before { display: none; }
+#jianjia-prototype .jj-scene.kitchen .jj-table { height: 5%; top: 71%; background: #b3a089; }
+#jianjia-prototype .jj-scene-top, #jianjia-prototype .jj-scene-bottom { position: absolute; z-index: 4; left: 13px; right: 13px; display: flex; justify-content: space-between; gap: 7px; font-size: 12px; text-shadow: 0 1px 4px #0008; }
+#jianjia-prototype .jj-scene-top { top: 10px; }
+#jianjia-prototype .jj-scene-bottom { bottom: 10px; }
+#jianjia-prototype .jj-dark-tag { background: #152b2c8a; border-radius: 4px; padding: 2px 6px; }
+#jianjia-prototype .jj-dual { position: absolute; z-index: 4; right: 13px; bottom: 33px; width: 32%; border: 2px solid #ffffffa8; box-shadow: 0 2px 8px #0003; border-radius: 4px; }
+#jianjia-prototype .jj-dual .jj-scene { aspect-ratio: 16/10; }
+#jianjia-prototype .jj-device-info { padding: 13px 14px; }
+#jianjia-prototype .jj-device-info p { margin-top: 3px; color: var(--jj-sub); font-size: 12px; }
+#jianjia-prototype .jj-card-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--jj-line); gap: 8px; }
+#jianjia-prototype .jj-text-button { border: 0; background: transparent; color: var(--jj-brand); padding: 3px 0; }
+#jianjia-prototype .jj-footnote { margin-top: 15px; color: var(--jj-sub); font-size: 12px; }
+#jianjia-prototype .jj-player-top { margin-bottom: 12px; }
+#jianjia-prototype .jj-select { border: 1px solid var(--jj-line); border-radius: 7px; background: var(--jj-panel); color: var(--jj-ink); padding: 7px 30px 7px 10px; max-width: 100%; min-height: 37px; appearance: none; background-image: linear-gradient(45deg,transparent 50%,var(--jj-sub) 50%),linear-gradient(135deg,var(--jj-sub) 50%,transparent 50%); background-position: calc(100% - 15px) 16px,calc(100% - 11px) 16px; background-size: 4px 4px; background-repeat: no-repeat; }
+#jianjia-prototype .jj-player { border-radius: 12px; overflow: hidden; background: #243337; }
+#jianjia-prototype .jj-player .jj-scene { aspect-ratio: 16/8.2; }
+#jianjia-prototype .jj-player-tools { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 13px; }
+#jianjia-prototype .jj-choice-list { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 7px; }
+#jianjia-prototype .jj-choice { border: 1px solid var(--jj-line); background: var(--jj-panel); color: var(--jj-sub); padding: 9px 13px; border-radius: 7px; }
+#jianjia-prototype .jj-choice[aria-pressed=true] { color: var(--jj-brand); border-color: var(--jj-brand); background: var(--jj-soft); }
+#jianjia-prototype .jj-panel { border: 1px solid var(--jj-line); border-radius: var(--jj-radius); background: var(--jj-panel); padding: 18px; }
+#jianjia-prototype .jj-section { margin-top: 17px; }
+#jianjia-prototype .jj-timeline { padding: 16px 0 3px; }
+#jianjia-prototype .jj-axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--jj-sub); padding: 0 2px; }
+#jianjia-prototype .jj-track { position: relative; height: 23px; background: var(--jj-line); border-radius: 5px; margin: 9px 0 5px; overflow: hidden; }
+#jianjia-prototype .jj-recorded { position: absolute; top: 4px; bottom: 4px; background: var(--jj-brand); opacity: .65; border-radius: 2px; }
+#jianjia-prototype .jj-cursor { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--jj-ink); left: 60%; }
+#jianjia-prototype input[type=range] { accent-color: var(--jj-brand); width: 100%; display: block; min-height: 28px; margin: 0; }
+#jianjia-prototype .jj-legend { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--jj-sub); }
+#jianjia-prototype .jj-swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--jj-brand); }
+#jianjia-prototype .jj-swatch.gap { background: var(--jj-line); }
+#jianjia-prototype .jj-empty { padding: 42px 14px; text-align: center; color: var(--jj-sub); background: var(--jj-panel); border-radius: 9px; }
+#jianjia-prototype .jj-empty h3 { color: var(--jj-ink); margin-bottom: 6px; }
+#jianjia-prototype .jj-empty button { margin-top: 16px; }
+#jianjia-prototype .jj-replay .jj-scene { aspect-ratio: 16/7; }
+#jianjia-prototype .jj-gap-overlay { position: absolute; z-index: 5; inset: 0; background: #1b292bf2; color: #dfe7e5; display: grid; place-content: center; text-align: center; gap: 6px; }
+#jianjia-prototype .jj-entry { display: flex; justify-content: space-between; gap: 14px; align-items: center; padding: 13px 0; border-bottom: 1px solid var(--jj-line); }
+#jianjia-prototype .jj-entry:last-child { border-bottom: 0; padding-bottom: 0; }
+#jianjia-prototype .jj-entry p { color: var(--jj-sub); font-size: 12px; margin-top: 4px; }
+#jianjia-prototype .jj-entry-actions { display: flex; gap: 12px; align-items: center; flex-shrink: 0; }
+#jianjia-prototype .jj-inline-check { display: flex; align-items: center; gap: 8px; }
+#jianjia-prototype input[type=checkbox] { accent-color: var(--jj-brand); width: 17px; height: 17px; }
+#jianjia-prototype .jj-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 17px; }
+#jianjia-prototype .jj-summary .jj-number { font-size: 24px; font-weight: 500; margin-top: 7px; letter-spacing: -.7px; }
+#jianjia-prototype .jj-summary .jj-number small { font-size: 14px; font-weight: 400; color: var(--jj-sub); letter-spacing: 0; }
+#jianjia-prototype .jj-summary .jj-meter { margin: 15px 0 7px; }
+#jianjia-prototype .jj-setting { display: flex; flex-direction: column; gap: 14px; }
+#jianjia-prototype .jj-setting label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+#jianjia-prototype .jj-setting input[type=number] { width: 80px; }
+#jianjia-prototype .jj-input { width: 100%; padding: 9px 10px; border: 1px solid var(--jj-line); border-radius: 7px; background: var(--jj-bg); color: var(--jj-ink); min-height: 39px; }
+#jianjia-prototype details { border-top: 1px solid var(--jj-line); margin-top: 18px; padding-top: 14px; }
+#jianjia-prototype summary { cursor: pointer; color: var(--jj-sub); }
+#jianjia-prototype .jj-diagnostic { margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+#jianjia-prototype .jj-diagnostic span { color: var(--jj-sub); }
+#jianjia-prototype dialog { color: var(--jj-ink); background: var(--jj-panel); border: 1px solid var(--jj-line); border-radius: 15px; padding: 23px; width: min(440px, calc(100% - 24px)); }
+#jianjia-prototype dialog::backdrop { background: var(--jj-scrim); }
+#jianjia-prototype .jj-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+#jianjia-prototype .jj-dialog-body { display: grid; gap: 15px; }
+#jianjia-prototype .jj-field { display: grid; gap: 6px; }
+#jianjia-prototype .jj-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#jianjia-prototype .jj-dialog-actions { margin-top: 23px; display: flex; justify-content: flex-end; gap: 9px; }
+#jianjia-prototype .jj-error { color: var(--jj-warning); font-size: 13px; }
+#jianjia-prototype .jj-notice { background: var(--jj-soft); padding: 11px 12px; color: var(--jj-brand); border-radius: 7px; font-size: 13px; }
+#jianjia-prototype .jj-toast { margin-top: 14px; padding: 10px 13px; background: var(--jj-soft); color: var(--jj-brand); border-radius: 8px; }
+#jianjia-prototype .jj-badge-number { background: var(--jj-bg); border-radius: 4px; padding: 1px 5px; margin-left: 5px; font-size: 12px; }
+#jianjia-prototype .jj-save-area { display: flex; justify-content: flex-end; margin-top: 19px; }
+#jianjia-prototype .jj-library-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+#jianjia-prototype .jj-library-card { background: var(--jj-panel); border: 1px solid var(--jj-line); border-radius: var(--jj-radius); padding: 17px; min-width: 0; }
+#jianjia-prototype .jj-library-location { font-size: 12px; color: var(--jj-sub); overflow-wrap: anywhere; margin-top: 10px; }
+#jianjia-prototype .jj-library-policy { display: flex; flex-wrap: wrap; gap: 7px 16px; margin: 11px 0; font-size: 13px; }
+#jianjia-prototype .jj-library-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--jj-line); }
+#jianjia-prototype .jj-library-count { font-size: 13px; color: var(--jj-sub); }
+#jianjia-prototype .jj-library-route { min-width: 160px; max-width: 100%; }
+#jianjia-prototype .jj-form-note { font-size: 12px; color: var(--jj-sub); }
+#jianjia-prototype .jj-form-check { display: flex; align-items: center; gap: 8px; }
+#jianjia-prototype .jj-library-source { margin-bottom: 12px; }
+#jianjia-prototype[data-density=compact] .jj-grid { gap: 10px; }
+#jianjia-prototype[data-density=compact] .jj-device-info { padding: 10px; }
+@media (max-width: 760px) {
+  #jianjia-prototype .jj-shell { grid-template-columns: 1fr; }
+  #jianjia-prototype .jj-side { padding: 17px 16px 0; border-right: 0; border-bottom: 1px solid var(--jj-line); gap: 16px; }
+  #jianjia-prototype .jj-brand { font-size: 21px; }
+  #jianjia-prototype .jj-nav { flex-direction: row; gap: 2px; justify-content: space-between; flex-wrap: wrap; }
+  #jianjia-prototype .jj-nav button { font-size: 13px; padding: 10px 7px; gap: 5px; }
+  #jianjia-prototype .jj-nav i { display: none; }
+  #jianjia-prototype .jj-side-bottom { display: none; }
+  #jianjia-prototype .jj-main { padding: 21px 17px; }
+}
+@media (max-width: 480px) {
+  #jianjia-prototype .jj-grid, #jianjia-prototype .jj-summary, #jianjia-prototype .jj-library-grid { grid-template-columns: 1fr; }
+  #jianjia-prototype .jj-top { flex-wrap: wrap; padding-bottom: 17px; }
+  #jianjia-prototype .jj-preview { padding: 3px 7px; }
+  #jianjia-prototype .jj-nav button { font-size: 12px; padding: 10px 4px; }
+  #jianjia-prototype .jj-entry { flex-wrap: wrap; }
+  #jianjia-prototype .jj-player .jj-scene { aspect-ratio: 16/10; }
+  #jianjia-prototype .jj-player-tools { align-items: flex-start; }
+  #jianjia-prototype .jj-diagnostic { grid-template-columns: 1fr; }
+  #jianjia-prototype .jj-player-tools .jj-row { gap: 6px; }
+  #jianjia-prototype .jj-tabs button { padding: 7px 9px; }
+}
+@media (pointer: coarse) {
+  #jianjia-prototype button, #jianjia-prototype .jj-select { min-height: 44px; }
+  #jianjia-prototype input { font-size: 16px; min-height: 40px; }
+}
+</style>
+<div id="jianjia-prototype" aria-label="见家摄像头平台交互原型">
+  <div class="jj-shell">
+    <aside class="jj-side">
+      <div class="jj-brand"><span class="jj-brand-symbol"><i data-lucide="aperture" aria-hidden="true"></i></span>见家</div>
+      <nav class="jj-nav" aria-label="主导航">
+        <button type="button" data-page="overview" aria-current="page"><i data-lucide="layout-grid" aria-hidden="true"></i>设备总览</button>
+        <button type="button" data-page="live"><i data-lucide="video" aria-hidden="true"></i>实时观看</button>
+        <button type="button" data-page="recordings"><i data-lucide="history" aria-hidden="true"></i>录像回看</button>
+        <button type="button" data-page="libraries"><i data-lucide="folder-video" aria-hidden="true"></i>录像库</button>
+        <button type="button" data-page="backups"><i data-lucide="archive" aria-hidden="true"></i>备份任务</button>
+        <button type="button" data-page="settings"><i data-lucide="settings-2" aria-hidden="true"></i>系统设置</button>
+      </nav>
+      <div class="jj-side-bottom"><strong id="jj-sidebar-library">默认录像库</strong><span id="jj-sidebar-usage"></span><div class="jj-meter" role="meter" id="jj-sidebar-meter" aria-label="默认库示例配额使用率" aria-valuenow="43" aria-valuemin="0" aria-valuemax="100"><span></span></div><span id="jj-sidebar-retention">演示数据</span></div>
+    </aside>
+    <main class="jj-main">
+      <header class="jj-top"><div><h1 id="jj-title">设备总览</h1><p id="jj-subtitle">4 台设备，日常都在眼前。</p></div><span class="jj-preview"><i data-lucide="flask-conical" aria-hidden="true"></i>设计原型 · 演示数据</span></header>
+      <section data-view="overview" aria-label="设备总览">
+        <div class="jj-spread jj-toolbar"><div class="jj-tabs" aria-label="设备分类"><button type="button" data-filter="all" aria-pressed="true">全部 4</button><button type="button" data-filter="local" aria-pressed="false">本地 1</button><button type="button" data-filter="remote" aria-pressed="false">远程 2</button><button type="button" data-filter="shared" aria-pressed="false">共享 1</button></div><button type="button" class="jj-button small" data-action="connection-details"><i data-lucide="circle-help" aria-hidden="true"></i>连接状态</button></div>
+        <div class="jj-grid" id="jj-camera-grid"></div>
+        <p class="jj-footnote">示意画面用于确认布局。设备命名、录像状态与存储用量均为演示内容。</p>
+      </section>
+      <section data-view="live" aria-label="实时观看" hidden>
+        <div class="jj-spread jj-player-top"><div class="jj-row"><h2 id="jj-live-title">本地 · C700</h2><span class="jj-pill" id="jj-live-link">局域网直连</span></div><label class="jj-row jj-small"><span>镜头</span><select id="jj-lens" class="jj-select" aria-label="选择镜头"><option value="0">镜头 1</option></select></label></div>
+        <div class="jj-player" id="jj-live-player"></div>
+        <div class="jj-player-tools"><div class="jj-row"><button type="button" class="jj-button" id="jj-audio" aria-pressed="false">开启声音</button><button type="button" class="jj-button primary" id="jj-record" aria-pressed="false">开始录像</button><button type="button" class="jj-button" data-page="recordings">查看回看</button></div><label class="jj-row jj-small"><span>画质</span><select id="jj-quality" class="jj-select" aria-label="选择画质"><option value="2">高清 · 画质 2</option><option value="3">高清 · 画质 3</option></select></label></div>
+        <div id="jj-live-choices" class="jj-choice-list" aria-label="切换设备"></div>
+        <div class="jj-spread jj-section"><span class="jj-small jj-muted" id="jj-live-library"></span><button type="button" class="jj-text-button" data-page="libraries">调整录像目标</button></div>
+        <div class="jj-spread jj-section"><span class="jj-small jj-muted">画面示意 · 操作仅在原型中生效</span><div class="jj-row"><button class="jj-button small" type="button" disabled>云台控制 · 待验证</button><button class="jj-button small" type="button" disabled>双向对讲 · 待验证</button></div></div>
+      </section>
+      <section data-view="recordings" aria-label="录像回看" hidden>
+        <div class="jj-row jj-library-source"><label class="jj-row"><span class="jj-small">录像库</span><select id="jj-replay-library" class="jj-select" aria-label="回看录像库"></select></label><span id="jj-replay-library-status" class="jj-small jj-muted"></span></div>
+        <div class="jj-spread jj-toolbar"><div class="jj-row"><label class="jj-row"><span class="jj-small">设备</span><select id="jj-replay-camera" class="jj-select" aria-label="回看设备"></select></label><label class="jj-row" id="jj-replay-lens-label" hidden><span class="jj-small">镜头</span><select id="jj-replay-lens" class="jj-select" aria-label="回看镜头"><option value="0">镜头 1</option><option value="1">镜头 2</option></select></label></div><label class="jj-row"><span class="jj-small">日期</span><input id="jj-date" class="jj-input" style="width:auto" type="date" value="2026-11-27" aria-label="录像日期"></label></div>
+        <div id="jj-replay-content">
+          <div class="jj-player jj-replay" id="jj-replay-player"></div>
+          <div class="jj-panel jj-section"><div class="jj-spread"><div class="jj-row"><button class="jj-button small" type="button" id="jj-play" aria-pressed="false">播放</button><strong id="jj-time-label" style="font-variant-numeric:tabular-nums">14:32</strong></div><div class="jj-row"><label class="jj-row jj-small"><span>速度</span><select class="jj-select" id="jj-speed" aria-label="回放速度"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label><button type="button" class="jj-button small" data-action="export">导出片段</button></div></div>
+          <div class="jj-timeline"><div class="jj-axis"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div><div class="jj-track" aria-hidden="true"><span id="jj-ranges"></span><span class="jj-cursor" id="jj-cursor"></span></div><input type="range" id="jj-seek" min="0" max="1439" step="1" value="872" aria-label="录像时间轴"><div class="jj-spread"><div class="jj-legend"><span class="jj-swatch"></span>有录像<span class="jj-swatch gap"></span>录像缺口</div><span class="jj-small jj-muted">按分钟浏览 · 时间均为北京时间</span></div></div></div>
+          <div class="jj-spread jj-section"><h3>已标记的片段</h3><button type="button" class="jj-text-button" id="jj-bookmark">标记当前时间</button></div><div id="jj-bookmarks"></div>
+        </div>
+        <div id="jj-no-recordings" class="jj-empty" hidden><h3>这一天还没有录像</h3><p>请选择已有录像的日期。</p><button class="jj-button" type="button" id="jj-return-date">查看 11 月 27 日</button></div>
+        <div id="jj-library-unavailable" class="jj-empty" hidden><h3>录像库当前离线</h3><p>索引已保留，连接恢复后可继续回看。</p><button class="jj-button" type="button" data-page="libraries">管理录像库</button></div>
+      </section>
+      <section data-view="libraries" aria-label="录像库管理" hidden>
+        <div class="jj-spread jj-toolbar"><span class="jj-library-count" id="jj-library-count"></span><button type="button" class="jj-button primary" data-action="new-library"><i data-lucide="plus" aria-hidden="true"></i>添加录像库</button></div>
+        <div class="jj-library-grid" id="jj-library-list"></div>
+        <div class="jj-spread jj-section"><h2>设备录像目标</h2><span class="jj-small jj-muted">切换只影响新片段，已有录像保留在原库</span></div>
+        <div class="jj-panel jj-section" id="jj-library-routes"></div>
+        <p class="jj-footnote">目录和容量均为演示。对象存储先暂存本地片段，再上传入库；不会在此连接真实存储。</p>
+      </section>
+      <section data-view="backups" aria-label="备份任务" hidden>
+        <div class="jj-summary"><div class="jj-panel"><p class="jj-muted">统一管理的录像库</p><div class="jj-number" id="jj-backup-library-count"></div><p class="jj-small jj-muted" style="margin-top:12px">本地、NAS、外置存储与 S3 兼容对象存储</p></div><div class="jj-panel"><p class="jj-muted">归档计划</p><div class="jj-number" id="jj-plan-count">1 <small>个计划</small></div><p class="jj-small jj-muted" style="margin-top:12px">在不同录像库之间复制已完成的录像</p></div></div>
+        <div class="jj-spread jj-toolbar"><h2>自动备份</h2><button type="button" class="jj-button primary" data-action="new-plan"><i data-lucide="plus" aria-hidden="true"></i>新建计划</button></div><div id="jj-backup-plans" class="jj-panel"></div>
+        <div class="jj-spread jj-section"><h3>片段导出</h3><button type="button" class="jj-text-button" data-page="recordings">从回看中选择片段</button></div><div id="jj-export-jobs"></div>
+        <p class="jj-footnote">这里备份平台保存的录像。设备 SD 卡与小米云端历史录像的接入另行验证。</p>
+      </section>
+      <section data-view="settings" aria-label="系统设置" hidden>
+        <div class="jj-panel"><div class="jj-spread"><div><h2>小米账号</h2><p class="jj-muted jj-small" style="margin-top:5px">已绑定 1 个账号 · 4 台设备（演示）</p></div><button type="button" class="jj-button small" data-action="capabilities">设备能力</button></div></div>
+        <div class="jj-panel jj-section"><h2>录像默认设置</h2><div class="jj-setting jj-section"><label><span>新设备默认自动录像</span><input type="checkbox" id="jj-auto-record" checked></label><label><span>新设备默认录像库</span><select class="jj-select" id="jj-settings-library" aria-label="默认录像库"></select></label><p class="jj-small jj-muted">每个库的保留天数和配额分别管理；更改默认库不会迁移已有录像或已有设备。</p></div><div class="jj-save-area"><button type="button" class="jj-button" data-page="libraries">管理录像库</button><button type="button" class="jj-button primary" id="jj-save-settings">保存设置</button></div><p id="jj-settings-error" class="jj-error" role="alert" hidden></p></div>
+        <div class="jj-panel jj-section"><h2>连接与健康</h2><div class="jj-entry"><span>本地摄像头</span><span class="jj-pill">局域网直连</span></div><div class="jj-entry"><span>远程与共享摄像头</span><span class="jj-pill">公网中继</span></div><details><summary>高级连接信息</summary><div class="jj-diagnostic"><span>部署网络</span><strong>host</strong><span>C700 已验证格式</span><strong>H.265 · 1920 × 1080</strong><span>中继已识别音频</span><strong>Opus</strong><span>远程环境</span><strong>无需修改摄像头或路由器</strong></div></details></div>
+      </section>
+      <div id="jj-toast" class="jj-toast" role="status" aria-live="polite" hidden></div>
+    </main>
+  </div>
+  <dialog id="jj-export-dialog" aria-labelledby="jj-export-heading">
+    <form id="jj-export-form">
+      <div class="jj-dialog-head"><h2 id="jj-export-heading">导出录像片段</h2><button type="button" class="jj-button small" data-close="jj-export-dialog" aria-label="关闭导出窗口">关闭</button></div>
+      <div class="jj-dialog-body"><p class="jj-muted" id="jj-export-camera-name">本地 · C700 · 11 月 27 日</p><div class="jj-form-row"><label class="jj-field">开始时间<input type="time" id="jj-export-start" class="jj-input" value="14:30" required></label><label class="jj-field">结束时间<input type="time" id="jj-export-end" class="jj-input" value="14:40" required></label></div><p id="jj-export-error" class="jj-error" role="alert" hidden></p><div class="jj-notice">原型会演示任务创建流程，不生成真实录像文件。</div></div>
+      <div class="jj-dialog-actions"><button type="button" class="jj-button" data-close="jj-export-dialog">取消</button><button type="button" id="jj-export-submit" class="jj-button primary">创建导出任务</button></div>
+    </form>
+  </dialog>
+  <dialog id="jj-plan-dialog" aria-labelledby="jj-plan-heading">
+    <form id="jj-plan-form">
+      <div class="jj-dialog-head"><h2 id="jj-plan-heading">新建备份计划</h2><button type="button" class="jj-button small" data-close="jj-plan-dialog" aria-label="关闭备份窗口">关闭</button></div>
+      <div class="jj-dialog-body"><label class="jj-field">计划名称<input class="jj-input" id="jj-plan-name" maxlength="32" placeholder="例如：家庭录像归档" required></label><div class="jj-form-row"><label class="jj-field">来源录像库<select class="jj-select" id="jj-plan-source"></select></label><label class="jj-field">目标录像库<select class="jj-select" id="jj-plan-target"></select></label></div><fieldset style="border:0;margin:0;padding:0"><legend style="padding:0;margin-bottom:7px">选择设备</legend><div id="jj-plan-cameras" class="jj-row"></div></fieldset><label class="jj-field">每天开始时间<input class="jj-input" id="jj-plan-time" type="time" value="02:00" required></label><p id="jj-plan-error" class="jj-error" role="alert" hidden></p><div class="jj-notice">原型中的计划仅用于演示，不会写入真实录像库。</div></div>
+      <div class="jj-dialog-actions"><button type="button" class="jj-button" data-close="jj-plan-dialog">取消</button><button type="button" id="jj-plan-submit" class="jj-button primary">保存计划</button></div>
+    </form>
+  </dialog>
+  <dialog id="jj-library-dialog" aria-labelledby="jj-library-heading">
+    <form id="jj-library-form">
+      <div class="jj-dialog-head"><h2 id="jj-library-heading">添加录像库</h2><button type="button" class="jj-button small" data-close="jj-library-dialog" aria-label="关闭录像库窗口">关闭</button></div>
+      <div class="jj-dialog-body">
+        <label class="jj-field">录像库名称<input class="jj-input" id="jj-library-name" maxlength="32" placeholder="例如：家庭对象存储库"></label>
+        <label class="jj-field">存储类型<select class="jj-select" id="jj-library-type"><option value="local">本地目录</option><option value="nas">NAS 挂载目录</option><option value="external">外置存储目录</option><option value="s3">对象存储（S3 兼容）</option></select></label>
+        <label class="jj-field" id="jj-library-path-field">容器内目录<input class="jj-input" id="jj-library-path" placeholder="/media/recordings"></label>
+        <div class="jj-dialog-body" id="jj-library-s3-fields" hidden>
+          <label class="jj-field">Endpoint<input class="jj-input" id="jj-library-endpoint" type="url" placeholder="https://s3.example.com"></label>
+          <div class="jj-form-row"><label class="jj-field">Bucket<input class="jj-input" id="jj-library-bucket" placeholder="family-recordings"></label><label class="jj-field">Region<input class="jj-input" id="jj-library-region" placeholder="例如：us-east-1"></label></div>
+          <label class="jj-field">对象前缀<input class="jj-input" id="jj-library-prefix" placeholder="recordings/"></label>
+          <label class="jj-form-check"><input type="checkbox" id="jj-library-path-style">使用 Path-style 寻址</label>
+          <p class="jj-form-note">本原型仅演示连接配置，不收集 Access Key 或 Secret Key。真实接入由服务端保存凭据。</p>
+        </div>
+        <div class="jj-form-row"><label class="jj-field">保留天数<input class="jj-input" id="jj-library-retention" type="number" min="1" max="3650" value="14"></label><label class="jj-field">库配额（GB）<input class="jj-input" id="jj-library-quota" type="number" min="1" value="500"></label></div>
+        <label class="jj-form-check"><input type="checkbox" id="jj-library-writable" checked>允许新录像与备份写入</label>
+        <p class="jj-form-note" id="jj-library-form-note">NAS 和外置存储需先挂载；目录不可用时保留索引并暂停写入。</p>
+        <p id="jj-library-error" class="jj-error" role="alert" hidden></p>
+      </div>
+      <div class="jj-dialog-actions"><button type="button" class="jj-button" data-close="jj-library-dialog">取消</button><button type="button" id="jj-library-submit" class="jj-button primary">保存录像库</button></div>
+    </form>
+  </dialog>
+  <dialog id="jj-capabilities-dialog" aria-labelledby="jj-cap-heading">
+    <div class="jj-dialog-head"><h2 id="jj-cap-heading">设备能力</h2><button type="button" class="jj-button small" data-close="jj-capabilities-dialog">关闭</button></div><div class="jj-dialog-body"><p class="jj-muted">实时播放按当前实测结果展示；云台、对讲、SD 卡和云端历史录像仍需逐型号验证。</p><div id="jj-capability-list"></div><div class="jj-notice">自动录像、平台回看和备份为本次设计功能，尚未接入后端。</div></div>
+  </dialog>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('jianjia-prototype');
+  const $ = (selector) => root.querySelector(selector);
+  const $$ = (selector) => Array.from(root.querySelectorAll(selector));
+  const devices = [
+    {id:'c700',name:'本地 · C700',model:'chuangmi.camera.81ac1',kind:'local',link:'局域网直连',scene:'',lenses:1,quality:'1920 × 1080',recording:true},
+    {id:'cw501d',name:'远程 · CW501D',model:'isa.camera.cw501d',kind:'remote',link:'公网中继',scene:'remote',lenses:2,quality:'双镜头 · 高清',recording:true},
+    {id:'ipc019',name:'远程 · IPC019',model:'chuangmi.camera.ipc019',kind:'remote',link:'公网中继',scene:'remote kitchen',lenses:1,quality:'高清',recording:true},
+    {id:'shared069',name:'共享 · 069A01',model:'chuangmi.camera.069a01',kind:'shared',link:'共享设备 · 公网中继',scene:'shared',lenses:1,quality:'高清',recording:false}
+  ];
+  const pages = {
+    overview:['设备总览','4 台设备，日常都在眼前。'],
+    live:['实时观看','选择设备，随时看看。'],
+    recordings:['录像回看','沿着时间，找到想看的那一刻。'],
+    libraries:['录像库','多处存储，统一管理与回看。'],
+    backups:['备份任务','把值得保留的日常，存好。'],
+    settings:['系统设置','账号、录像和存储，一处管理。']
+  };
+  const libraryTypes={local:'本地目录',nas:'NAS 挂载',external:'外置存储',s3:'S3 兼容对象存储'};
+  const state = {page:'libraries',filter:'all',camera:'c700',lens:0,quality:'2',audio:false,minute:872,date:'2026-11-27',speed:1,playing:false,autoRecord:true,
+    defaultLibrary:'lib-local',libraryFilter:'all',editingLibrary:null,
+    libraries:[
+      {id:'lib-local',name:'日常录像库',type:'local',path:'/media/local',retention:14,quota:1000,used:430,writable:true,online:true,demo:true},
+      {id:'lib-nas',name:'NAS 长期库',type:'nas',path:'/media/nas',retention:90,quota:2000,used:860,writable:true,online:true,demo:true},
+      {id:'lib-usb',name:'移动硬盘库',type:'external',path:'/media/usb',retention:180,quota:1000,used:120,writable:true,online:false,demo:true},
+      {id:'lib-s3',name:'对象存储库',type:'s3',endpoint:'https://s3.example.com',bucket:'family-recordings',region:'us-east-1',prefix:'recordings/',pathStyle:true,retention:365,quota:2000,used:320,writable:true,online:true,demo:true}
+    ],
+    recordingRoutes:{c700:'lib-local',cw501d:'lib-nas',ipc019:'lib-local',shared069:'lib-nas'},
+    bookmarks:[{minute:872,label:'手动标记 · 本地 C700',camera:'c700',lens:0,date:'2026-11-27'}],
+    plans:[{id:1,name:'每日夜间归档',time:'02:00',source:'lib-local',target:'lib-nas',cameras:devices.map(d=>d.id),enabled:true}],exports:[]};
+  let timer = null;
+  const device = () => devices.find(d=>d.id===state.camera);
+  const library = (id) => state.libraries.find(l=>l.id===id);
+  const canWrite = (l) => Boolean(l&&l.online&&l.writable);
+  const canRecord = (l) => Boolean(l&&l.writable&&(l.online||l.type==='s3'));
+  const time = (n) => String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+  const escape = (s) => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const toast = (message) => { $('#jj-toast').textContent=message; $('#jj-toast').hidden=false; };
+  const persist = () => {
+    if (window.openai && window.openai.setWidgetState) {
+      window.openai.setWidgetState({modelContent:{schemaVersion:2,page:state.page,selectedDevice:device().name,libraryCount:state.libraries.length,libraryTypes:Array.from(new Set(state.libraries.map(l=>libraryTypes[l.type]))),defaultLibrary:library(state.defaultLibrary).name,selectedLibrary:state.libraryFilter==='all'?'全部录像库':library(state.libraryFilter).name},privateContent:{camera:state.camera,filter:state.filter,minute:state.minute,date:state.date,lens:state.lens,quality:state.quality,libraries:state.libraries,recordingRoutes:state.recordingRoutes,defaultLibrary:state.defaultLibrary,libraryFilter:state.libraryFilter}}).catch(()=>{});
+    }
+  };
+  function scene(d, label, dual) {
+    return '<div class="jj-scene '+d.scene+'"><div class="jj-window"></div><div class="jj-couch"></div><div class="jj-table"></div><div class="jj-plant"></div><div class="jj-scene-top"><span class="jj-dark-tag">画面示意</span><span>'+escape(label)+'</span></div><div class="jj-scene-bottom"><span>2026-11-27 <span data-scene-time>14:32:18</span></span><span>'+escape(d.quality)+'</span></div>'+(dual?'<div class="jj-dual"><div class="jj-scene remote kitchen"><div class="jj-window"></div><div class="jj-couch"></div></div></div>':'')+'</div>';
+  }
+  function renderCards() {
+    $('#jj-camera-grid').innerHTML=devices.filter(d=>state.filter==='all'||d.kind===state.filter).map(d=>
+      '<article class="jj-device"><button type="button" class="jj-open-camera" data-open="'+d.id+'" aria-label="观看 '+d.name+'">'+scene(d,d.lenses===2?'镜头 1 + 镜头 2':d.link,d.lenses===2)+'</button><div class="jj-device-info"><div class="jj-spread"><h3>'+d.name+'</h3><span class="jj-pill">可观看</span></div><p>'+d.model+'</p><div class="jj-card-actions"><span class="jj-small jj-muted">'+escape(recordingText(d))+'</span><button type="button" class="jj-text-button" data-replay="'+d.id+'">查看回看</button></div></div></article>').join('');
+    $$('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.filter===state.filter)));
+  }
+  function renderLive() {
+    const d=device();
+    $('#jj-live-title').textContent=d.name;
+    $('#jj-live-link').textContent=d.link;
+    $('#jj-lens').innerHTML=Array.from({length:d.lenses},(_,i)=>'<option value="'+i+'">镜头 '+(i+1)+'</option>').join('');
+    $('#jj-lens').value=String(state.lens);
+    $('#jj-lens').disabled=d.lenses===1;
+    $('#jj-quality').value=state.quality;
+    $('#jj-live-player').innerHTML=scene(d,'镜头 '+(state.lens+1),false);
+    if(state.quality==='3'&&d.id==='c700') $('#jj-live-player .jj-scene-bottom span:last-child').textContent='画质 3 · 分辨率待读取';
+    $('#jj-audio').textContent=state.audio?'关闭声音':'开启声音';
+    $('#jj-audio').setAttribute('aria-pressed',String(state.audio));
+    $('#jj-record').textContent=d.recording?'暂停录像':'开始录像';
+    $('#jj-record').setAttribute('aria-pressed',String(d.recording));
+    $('#jj-live-choices').innerHTML=devices.map(x=>'<button type="button" class="jj-choice" data-camera="'+x.id+'" aria-pressed="'+(x.id===d.id)+'">'+x.name+'</button>').join('');
+    $('#jj-live-library').textContent=recordingText(d)+'（演示）';
+  }
+  function recordingText(d) {
+    if(!d.recording)return '尚未开启录像';
+    const l=library(state.recordingRoutes[d.id]);
+    if(l&&l.type==='s3'&&l.writable&&!l.online)return '本地缓存 · 待上传至 '+l.name;
+    return canWrite(l)?'录像至 '+l.name:'等待录像库恢复 · '+(l?l.name:'未分配');
+  }
+  function libraryRanges(l) {
+    if(!l||!l.online||!l.demo)return [];
+    if(l.id==='lib-local')return ['c700','ipc019'].includes(state.camera)?[[0,504],[533,965],[994,1311]]:[];
+    if(l.id==='lib-nas')return [[120,480],[540,1080],[1110,1380]];
+    if(l.id==='lib-s3')return [[0,420],[480,900],[960,1380]];
+    return state.camera==='c700'?[[600,720]]:[];
+  }
+  function replayLibraries() { return state.libraries.filter(l=>state.libraryFilter==='all'||l.id===state.libraryFilter); }
+  function replayRanges() {
+    if(state.date!=='2026-11-27')return [];
+    const ranges=replayLibraries().flatMap(l=>libraryRanges(l)).sort((a,b)=>a[0]-b[0]);
+    const merged=[];
+    ranges.forEach(r=>{const last=merged[merged.length-1];if(last&&r[0]<=last[1])last[1]=Math.max(last[1],r[1]);else merged.push(r.slice());});
+    return merged;
+  }
+  function available(n) { return replayRanges().some(r=>n>=r[0]&&n<r[1]); }
+  function renderBookmarks() {
+    const marks=state.bookmarks.filter(m=>m.camera===state.camera&&m.lens===state.lens&&m.date===state.date);
+    $('#jj-bookmarks').innerHTML=marks.length?marks.map(m=>'<div class="jj-entry"><div><strong>'+time(m.minute)+'</strong><p>'+escape(m.label)+'</p></div><button type="button" class="jj-text-button" data-seek="'+m.minute+'">定位</button></div>').join(''):'<p class="jj-muted jj-small" style="margin-top:10px">还没有标记。可以保存当前时间，方便下次找到。</p>';
+  }
+  function renderReplay() {
+    const selected=state.libraryFilter==='all'?null:library(state.libraryFilter);
+    const offline=Boolean(selected&&!selected.online);
+    const readyLibraries=replayLibraries().filter(l=>l.online);
+    $('#jj-replay-library').innerHTML='<option value="all">全部录像库 · 合并查看</option>'+state.libraries.map(l=>'<option value="'+escape(l.id)+'">'+escape(l.name)+(l.online?'':'（离线）')+'</option>').join('');
+    $('#jj-replay-library').value=state.libraryFilter;
+    const source=readyLibraries.find(l=>libraryRanges(l).some(r=>state.minute>=r[0]&&state.minute<r[1]));
+    $('#jj-replay-library-status').textContent=state.libraryFilter==='all'?'合并 '+readyLibraries.length+' 个可用库，离线库不参与播放':offline?'索引保留 · 等待连接恢复':selected.type==='s3'?'对象录像 · 按需读取（演示）':'来自 '+selected.name;
+    $('#jj-replay-camera').value=state.camera;
+    $('#jj-replay-lens-label').hidden=device().lenses===1;
+    $('#jj-replay-lens').value=String(state.lens);
+    $('#jj-date').value=state.date;
+    const ranges=replayRanges();
+    const hasDate=!offline&&ranges.length>0;
+    $('#jj-replay-content').hidden=!hasDate;
+    $('#jj-no-recordings').hidden=hasDate||offline;
+    $('#jj-library-unavailable').hidden=!offline;
+    $('#jj-no-recordings h3').textContent=state.date==='2026-11-27'?'所选库中没有该设备的录像':'这一天还没有录像';
+    $('#jj-no-recordings p').textContent=state.date==='2026-11-27'?'可选择其他录像库，或合并查看已有录像。':'请选择已有录像的日期。';
+    $('#jj-return-date').textContent=state.date==='2026-11-27'?'合并查看全部录像库':'查看 11 月 27 日';
+    if(!hasDate) return;
+    $('#jj-replay-player').innerHTML=scene(device(),'镜头 '+(state.lens+1)+' · '+(source?source.name:'录像缺口'),false)+'<div class="jj-gap-overlay" '+(available(state.minute)?'hidden':'')+'><h3>此时段没有录像</h3><p>拖动时间轴，选择有录像的时段</p></div>';
+    $('#jj-replay-player').style.position='relative';
+    $('#jj-replay-player [data-scene-time]').textContent=time(state.minute)+':00';
+    $('#jj-seek').value=String(state.minute);
+    $('#jj-seek').setAttribute('aria-valuetext',time(state.minute)+(available(state.minute)?'，有录像':'，没有录像'));
+    $('#jj-time-label').textContent=time(state.minute);
+    $('#jj-cursor').style.left=(state.minute/1440*100)+'%';
+    $('#jj-ranges').innerHTML=ranges.map(r=>'<span class="jj-recorded" style="left:'+(r[0]/1440*100)+'%;width:'+((r[1]-r[0])/1440*100)+'%"></span>').join('');
+    $('#jj-play').textContent=state.playing?'暂停':'播放';
+    $('#jj-play').setAttribute('aria-pressed',String(state.playing));
+    renderBookmarks();
+  }
+  function libraryOptions(selected,writeOnly) {
+    return state.libraries.map(l=>'<option value="'+escape(l.id)+'" '+(l.id===selected?'selected ':'')+((writeOnly&&!canWrite(l))||(!writeOnly&&!l.online)?'disabled ':'')+'>'+escape(l.name)+(!l.online?'（离线）':!l.writable?'（只读）':'')+'</option>').join('');
+  }
+  function renderLibraries() {
+    const def=library(state.defaultLibrary);
+    $('#jj-library-count').textContent=state.libraries.length+' 个录像库 · '+state.libraries.filter(canWrite).length+' 个可写 · '+state.libraries.filter(l=>!l.online).length+' 个离线';
+    $('#jj-sidebar-library').textContent=def.name;
+    $('#jj-sidebar-usage').textContent=def.used+' GB / 配额 '+def.quota+' GB';
+    $('#jj-sidebar-meter').setAttribute('aria-valuenow',String(Math.min(100,Math.round(def.used/def.quota*100))));
+    $('#jj-sidebar-meter span').style.width=Math.min(100,def.used/def.quota*100)+'%';
+    $('#jj-sidebar-retention').textContent='演示数据 · 保留 '+def.retention+' 天'+(def.online?'':' · 离线');
+    $('#jj-library-list').innerHTML=state.libraries.map(l=>{
+      const location=l.type==='s3'?l.endpoint+' / '+l.bucket+'/'+l.prefix:l.path;
+      const health=!l.online?'离线':l.writable?'可写':'只读';
+      return '<article class="jj-library-card"><div class="jj-spread"><h3>'+escape(l.name)+'</h3><span class="jj-pill '+(!l.online?'warning':!l.writable?'neutral':'')+'">'+health+'</span></div><div class="jj-row" style="margin-top:7px"><span class="jj-small jj-muted">'+libraryTypes[l.type]+'</span>'+(l.id===state.defaultLibrary?'<span class="jj-pill neutral">默认库</span>':'')+'</div><p class="jj-library-location">'+escape(location)+'</p><div class="jj-meter"><span style="width:'+Math.min(100,l.used/l.quota*100)+'%"></span></div><div class="jj-library-policy"><span>'+l.used+' GB / 配额 '+l.quota+' GB</span><span>保留 '+l.retention+' 天</span></div><p class="jj-small jj-muted">'+(l.type==='s3'?'封存后上传 · 本地缓存 20 GB（演示）':!l.online?'索引保留 · 等待挂载恢复':'已挂载目录 · 示例状态')+'</p><div class="jj-library-buttons"><button type="button" class="jj-text-button" data-edit-library="'+l.id+'">编辑</button><button type="button" class="jj-text-button" data-view-library="'+l.id+'">回看</button><button type="button" class="jj-text-button" data-simulate-library="'+l.id+'">'+(l.online?'模拟离线':'模拟恢复')+'</button>'+(l.id!==state.defaultLibrary&&canWrite(l)?'<button type="button" class="jj-text-button" data-default-library="'+l.id+'">设为默认</button>':'')+'</div></article>';
+    }).join('');
+    $('#jj-library-routes').innerHTML=devices.map(d=>{
+      const target=library(state.recordingRoutes[d.id]);
+      return '<div class="jj-entry"><div><h3>'+d.name+'</h3><p>'+escape(recordingText(d))+(target&&target.type==='s3'?' · 先本地缓存':'')+'</p></div><label><select class="jj-select jj-library-route" aria-label="'+d.name+'录像库" data-route="'+d.id+'">'+libraryOptions(state.recordingRoutes[d.id],true)+'</select></label></div>';
+    }).join('');
+    $('#jj-settings-library').innerHTML=libraryOptions(state.defaultLibrary,true);
+    $('#jj-settings-library').value=state.defaultLibrary;
+  }
+  function openLibrary(id) {
+    const l=id?library(id):null;state.editingLibrary=l?l.id:null;
+    $('#jj-library-heading').textContent=l?'编辑录像库':'添加录像库';
+    $('#jj-library-name').value=l?l.name:'';
+    $('#jj-library-type').value=l?l.type:'local';
+    $('#jj-library-type').disabled=Boolean(l);
+    $('#jj-library-path').value=l&&l.path?l.path:'';
+    $('#jj-library-endpoint').value=l&&l.endpoint?l.endpoint:'';
+    $('#jj-library-bucket').value=l&&l.bucket?l.bucket:'';
+    $('#jj-library-region').value=l&&l.region?l.region:'';
+    $('#jj-library-prefix').value=l&&l.prefix?l.prefix:'';
+    $('#jj-library-path-style').checked=Boolean(l&&l.pathStyle);
+    $('#jj-library-retention').value=String(l?l.retention:14);
+    $('#jj-library-quota').value=String(l?l.quota:500);
+    $('#jj-library-writable').checked=l?l.writable:true;
+    if(l) ['jj-library-path','jj-library-endpoint','jj-library-bucket','jj-library-prefix'].forEach(key=>$('#'+key).disabled=true);
+    else ['jj-library-path','jj-library-endpoint','jj-library-bucket','jj-library-prefix'].forEach(key=>$('#'+key).disabled=false);
+    updateLibraryForm();error('#jj-library-error','');$('#jj-library-dialog').showModal();
+  }
+  function updateLibraryForm() {
+    const s3=$('#jj-library-type').value==='s3';
+    $('#jj-library-path-field').hidden=s3;$('#jj-library-s3-fields').hidden=!s3;
+    $('#jj-library-form-note').textContent=state.editingLibrary?'存储位置固定；调整目标位置请新建录像库，已有录像保持原位置。':s3?'对象存储先缓存到本地，上传完成后入库；配额是平台使用上限，不代表 Bucket 容量。':'NAS 和外置存储需先挂载；目录不可用时保留索引并暂停写入。';
+  }
+  function openPlan() {
+    const source=state.libraries.find(l=>l.online);
+    const target=state.libraries.find(l=>canWrite(l)&&(!source||l.id!==source.id));
+    $('#jj-plan-source').innerHTML=libraryOptions(source?source.id:'',false);
+    $('#jj-plan-target').innerHTML=libraryOptions(target?target.id:'',true);
+    error('#jj-plan-error','');$('#jj-plan-dialog').showModal();
+  }
+  function renderPlans() {
+    $('#jj-backup-library-count').innerHTML=state.libraries.length+' <small>个库</small>';
+    $('#jj-plan-count').innerHTML=state.plans.length+' <small>个计划</small>';
+    $('#jj-backup-plans').innerHTML=state.plans.map(p=>{const target=library(p.target),source=library(p.source);const waiting=!canWrite(target)||!source||!source.online;return '<div class="jj-entry"><div><h3>'+escape(p.name)+'</h3><p>每天 '+p.time+' · '+p.cameras.length+' 台设备</p><p>'+escape(source?source.name:'来源不可用')+' → '+escape(target?target.name:'目标不可用')+'</p></div><div class="jj-entry-actions"><span class="jj-pill '+(!p.enabled?'neutral':waiting?'warning':'')+'">'+(!p.enabled?'已暂停':waiting?'等待录像库恢复':'已启用')+'</span><button type="button" class="jj-text-button" data-plan="'+p.id+'">'+(p.enabled?'暂停':'启用')+'</button></div></div>';}).join('');
+    $('#jj-export-jobs').innerHTML=state.exports.length?state.exports.map(j=>'<div class="jj-entry"><div><strong>'+escape(j.name)+'</strong><p>'+escape(j.date)+' '+j.start+'–'+j.end+'</p></div><span class="jj-pill neutral">演示任务 · 待处理</span></div>').join(''):'<p class="jj-muted jj-small" style="margin-top:12px">还没有导出任务。选择回看时间段后，即可创建。</p>';
+  }
+  function stopPlayback() { state.playing=false; if(timer) clearInterval(timer); timer=null; }
+  function setPage(page) {
+    if(!pages[page]) return;
+    stopPlayback(); state.page=page;
+    $$('[data-view]').forEach(v=>v.hidden=v.dataset.view!==page);
+    $$('.jj-nav button').forEach(b=>{if(b.dataset.page===page)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+    $('#jj-title').textContent=pages[page][0];$('#jj-subtitle').textContent=pages[page][1];
+    $('#jj-toast').hidden=true; renderLibraries();renderCards();renderLive();renderReplay();renderPlans();
+  }
+  function selectCamera(id) { if(!devices.some(d=>d.id===id))return;state.camera=id;state.lens=0;state.quality=id==='cw501d'?'3':'2';state.audio=false; }
+  function error(id,message) { const el=$(id);el.textContent=message;el.hidden=!message; }
+  function openExport() {
+    $('#jj-export-camera-name').textContent=device().name+' · 镜头 '+(state.lens+1)+' · '+state.date;
+    $('#jj-export-start').value=time(state.minute);
+    $('#jj-export-end').value=time(Math.min(state.minute+10,1439));
+    error('#jj-export-error',''); $('#jj-export-dialog').showModal();
+  }
+  function parseTime(s) { if(!/^\d{2}:\d{2}$/.test(s))return NaN;const p=s.split(':').map(Number);return p[0]*60+p[1]; }
+  root.addEventListener('click',e=>{
+    const b=e.target.closest('button');if(!b)return;
+    if(b.dataset.page){setPage(b.dataset.page);persist();}
+    if(b.dataset.filter){state.filter=b.dataset.filter;renderCards();persist();}
+    if(b.dataset.open){selectCamera(b.dataset.open);setPage('live');persist();}
+    if(b.dataset.replay){selectCamera(b.dataset.replay);setPage('recordings');persist();}
+    if(b.dataset.camera){selectCamera(b.dataset.camera);renderLive();persist();}
+    if(b.dataset.close) $('#'+b.dataset.close).close();
+    if(b.dataset.action==='connection-details'){setPage('settings');$('details').open=true;persist();}
+    if(b.dataset.action==='capabilities') $('#jj-capabilities-dialog').showModal();
+    if(b.dataset.action==='export') openExport();
+    if(b.dataset.action==='new-plan')openPlan();
+    if(b.dataset.action==='new-library')openLibrary();
+    if(b.dataset.editLibrary)openLibrary(b.dataset.editLibrary);
+    if(b.dataset.viewLibrary){state.libraryFilter=b.dataset.viewLibrary;setPage('recordings');persist();}
+    if(b.dataset.simulateLibrary){const l=library(b.dataset.simulateLibrary);l.online=!l.online;renderLibraries();renderCards();renderLive();renderPlans();toast(l.name+(l.online?'已模拟恢复':'已模拟离线，受影响的任务等待恢复'));persist();}
+    if(b.dataset.defaultLibrary){const l=library(b.dataset.defaultLibrary);if(canWrite(l)){state.defaultLibrary=l.id;renderLibraries();toast('新设备将默认使用 '+l.name+'，已有设备和录像不变（演示）');persist();}}
+    if(b.dataset.plan){const p=state.plans.find(p=>p.id===Number(b.dataset.plan));p.enabled=!p.enabled;renderPlans();toast(p.enabled?'备份计划已启用（演示）':'备份计划已暂停（演示）');persist();}
+    if(b.dataset.seek){stopPlayback();state.minute=Number(b.dataset.seek);renderReplay();persist();}
+    if(b.id==='jj-audio'){state.audio=!state.audio;renderLive();toast(state.audio?'声音已开启（演示画面无音频）':'声音已关闭');}
+    if(b.id==='jj-record'){if(!device().recording&&!canRecord(library(state.recordingRoutes[state.camera]))){toast('录像目标不可写，请先选择可用录像库。');return;}device().recording=!device().recording;renderLive();renderCards();toast(device().recording?'已开启自动录像（演示）':'已暂停自动录像（演示）');persist();}
+    if(b.id==='jj-play'){
+      if(state.playing)stopPlayback();else {state.playing=true;timer=setInterval(()=>{state.minute=Math.min(1439,state.minute+state.speed);if(state.minute===1439)stopPlayback();renderReplay();},1000);}
+      renderReplay();
+    }
+    if(b.id==='jj-return-date'){if(state.date==='2026-11-27')state.libraryFilter='all';state.date='2026-11-27';renderReplay();persist();}
+    if(b.id==='jj-bookmark'){
+      if(!available(state.minute)){toast('此时段没有录像，请先选择有录像的时间。');return;}
+      if(!state.bookmarks.some(m=>m.minute===state.minute&&m.camera===state.camera&&m.lens===state.lens&&m.date===state.date))state.bookmarks.push({minute:state.minute,camera:state.camera,lens:state.lens,date:state.date,label:'手动标记 · '+device().name+' · 镜头 '+(state.lens+1)});
+      renderBookmarks();toast('当前时间已标记（演示）');persist();
+    }
+    if(b.id==='jj-save-settings'){
+      const target=library($('#jj-settings-library').value);
+      if(!canWrite(target)){error('#jj-settings-error','默认库需要在线并允许写入。');return;}
+      error('#jj-settings-error','');state.defaultLibrary=target.id;state.autoRecord=$('#jj-auto-record').checked;
+      renderLibraries();toast('默认设置已保存，已有设备的录像目标保持不变（演示）');persist();
+    }
+  });
+  $('#jj-lens').addEventListener('change',e=>{state.lens=Number(e.target.value);renderLive();persist();});
+  $('#jj-quality').addEventListener('change',e=>{state.quality=e.target.value;renderLive();toast('画质选择已更新（演示）');persist();});
+  $('#jj-replay-camera').innerHTML=devices.map(d=>'<option value="'+d.id+'">'+d.name+'</option>').join('');
+  $('#jj-replay-camera').addEventListener('change',e=>{selectCamera(e.target.value);stopPlayback();renderReplay();persist();});
+  $('#jj-replay-lens').addEventListener('change',e=>{state.lens=Number(e.target.value);stopPlayback();renderReplay();persist();});
+  $('#jj-replay-library').addEventListener('change',e=>{state.libraryFilter=e.target.value;stopPlayback();renderReplay();persist();});
+  $('#jj-library-routes').addEventListener('change',e=>{const id=e.target.dataset.route;if(!id)return;const l=library(e.target.value);if(!canWrite(l))return;state.recordingRoutes[id]=l.id;renderLibraries();renderCards();renderLive();toast('新录像将保存到 '+l.name+'；已有录像保持原位置（演示）');persist();});
+  $('#jj-library-type').addEventListener('change',updateLibraryForm);
+  $('#jj-date').addEventListener('change',e=>{state.date=e.target.value;stopPlayback();renderReplay();persist();});
+  $('#jj-seek').addEventListener('input',e=>{state.minute=Number(e.target.value);renderReplay();});
+  $('#jj-seek').addEventListener('change',persist);
+  $('#jj-speed').addEventListener('change',e=>{state.speed=Number(e.target.value);});
+  $('#jj-plan-cameras').innerHTML=devices.map(d=>'<label class="jj-inline-check"><input type="checkbox" name="camera" value="'+d.id+'" checked>'+d.name.split(' · ')[1]+'</label>').join('');
+  $('#jj-export-submit').addEventListener('click',e=>{
+    e.preventDefault();const a=$('#jj-export-start').value,b=$('#jj-export-end').value,start=parseTime(a),end=parseTime(b);
+    if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start){error('#jj-export-error','结束时间需要晚于开始时间。');return;}
+    if(end-start>60){error('#jj-export-error','单次最多导出 60 分钟，请缩短时间范围。');return;}
+    if(Array.from({length:end-start},(_,i)=>start+i).some(n=>!available(n))){error('#jj-export-error','选择范围包含录像缺口，请缩短到有录像的时段。');return;}
+    state.exports.unshift({name:device().name+' · 镜头 '+(state.lens+1),date:state.date,start:a,end:b,libraries:replayLibraries().map(l=>l.id)});$('#jj-export-dialog').close();setPage('backups');toast('片段导出任务已创建（演示）');persist();
+  });
+  $('#jj-plan-submit').addEventListener('click',e=>{
+    e.preventDefault();const name=$('#jj-plan-name').value.trim(),cameras=Array.from($('#jj-plan-form').querySelectorAll('input[name=camera]:checked')).map(i=>i.value);
+    if(!name){error('#jj-plan-error','请填写计划名称。');return;}if(!cameras.length){error('#jj-plan-error','请至少选择一台设备。');return;}
+    if(!$('#jj-plan-time').value){error('#jj-plan-error','请选择每天开始时间。');return;}
+    const source=library($('#jj-plan-source').value),target=library($('#jj-plan-target').value);
+    if(!source||!source.online||!canWrite(target)){error('#jj-plan-error','来源库需要在线，目标库需要在线且允许写入。');return;}
+    if(source.id===target.id){error('#jj-plan-error','来源与目标不能是同一个录像库。');return;}
+    state.plans.push({id:Date.now(),name,time:$('#jj-plan-time').value,source:source.id,target:target.id,cameras,enabled:true});$('#jj-plan-dialog').close();$('#jj-plan-name').value='';renderPlans();toast('跨库备份计划已保存（演示）');persist();
+  });
+  $('#jj-library-submit').addEventListener('click',()=>{
+    const name=$('#jj-library-name').value.trim(),type=$('#jj-library-type').value,retention=Number($('#jj-library-retention').value),quota=Number($('#jj-library-quota').value),writable=$('#jj-library-writable').checked;
+    const existing=state.editingLibrary?library(state.editingLibrary):null;
+    if(!existing&&state.libraries.length>=12){error('#jj-library-error','当前原型最多演示 12 个录像库。');return;}
+    if(!name){error('#jj-library-error','请填写录像库名称。');return;}
+    if(state.libraries.some(l=>l.id!==state.editingLibrary&&l.name===name)){error('#jj-library-error','录像库名称已存在，请使用其他名称。');return;}
+    if(!Number.isInteger(retention)||retention<1||retention>3650){error('#jj-library-error','保留天数请填写 1 到 3650 的整数。');return;}
+    if(!Number.isInteger(quota)||quota<1||quota>1000000000){error('#jj-library-error','配额请填写大于 0 的整数 GB。');return;}
+    if(existing&&quota<existing.used){error('#jj-library-error','配额不能低于该库当前已用量。');return;}
+    if(existing&&existing.id===state.defaultLibrary&&!writable){error('#jj-library-error','请先将其他可写库设为默认，再关闭当前库写入。');return;}
+    const item={id:existing?existing.id:'lib-'+Date.now(),name,type,retention,quota,writable,used:existing?existing.used:0,online:existing?existing.online:true,demo:existing?existing.demo:false};
+    if(type==='s3'){
+      let endpoint;
+      try{endpoint=new URL($('#jj-library-endpoint').value.trim());}catch(_){error('#jj-library-error','请填写有效的 HTTP 或 HTTPS Endpoint。');return;}
+      if(!['https:','http:'].includes(endpoint.protocol)||endpoint.username||endpoint.password||endpoint.search||endpoint.hash){error('#jj-library-error','Endpoint 不应包含账号、密码、查询参数或片段。');return;}
+      item.endpoint=endpoint.href.replace(/\/+$/,'');item.bucket=$('#jj-library-bucket').value.trim();item.region=$('#jj-library-region').value.trim();item.prefix=$('#jj-library-prefix').value.trim().replace(/^\/+|\/+$/g,'');item.pathStyle=$('#jj-library-path-style').checked;
+      if(!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(item.bucket)){error('#jj-library-error','Bucket 请填写 3 到 63 位的小写字母、数字、点或短横线。');return;}
+      if(item.prefix.split('/').includes('..')){error('#jj-library-error','对象前缀不应包含上级路径。');return;}
+      if(state.libraries.some(l=>l.id!==item.id&&l.type==='s3'&&l.endpoint===item.endpoint&&l.bucket===item.bucket&&(l.prefix===item.prefix||!l.prefix||!item.prefix||l.prefix.startsWith(item.prefix+'/')||item.prefix.startsWith(l.prefix+'/')))){error('#jj-library-error','这个 Bucket 中的前缀与已有库重叠，请使用独立前缀。');return;}
+    }else{
+      item.path=$('#jj-library-path').value.trim().replace(/\/+$/,'');
+      if(!item.path.startsWith('/')||item.path.split('/').some(p=>p==='..'||p==='.')||item.path===''||item.path==='/config'||item.path.startsWith('/config/')){error('#jj-library-error','请填写独立的绝对目录，不能使用根目录、配置目录或上级路径。');return;}
+      if(state.libraries.some(l=>l.id!==item.id&&l.type!=='s3'&&(l.path===item.path||l.path.startsWith(item.path+'/')||item.path.startsWith(l.path+'/')))){error('#jj-library-error','目录与已有录像库重叠，请使用独立目录。');return;}
+    }
+    if(existing)Object.assign(existing,item);else state.libraries.push(item);
+    $('#jj-library-dialog').close();renderLibraries();renderCards();renderLive();renderPlans();toast('录像库配置已保存（演示，未连接真实存储）');persist();
+  });
+  $$('#jj-export-form, #jj-plan-form, #jj-library-form').forEach(form=>form.addEventListener('keydown',e=>{
+    if(e.key==='Enter'&&e.target.tagName!=='BUTTON'){e.preventDefault();$('#'+(form.id==='jj-export-form'?'jj-export-submit':form.id==='jj-plan-form'?'jj-plan-submit':'jj-library-submit')).click();}
+  }));
+  $('#jj-capability-list').innerHTML=devices.map(d=>'<div class="jj-entry"><div><strong>'+d.name+'</strong><p>'+d.link+(d.lenses===2?' · 两个镜头分别验证通过':'')+'</p></div><span class="jj-pill">实时可看</span></div>').join('');
+  function restore(saved) {
+    if(!saved)return;
+    const m=saved.modelContent||{},p=saved.privateContent||{};
+    if(devices.some(d=>d.id===p.camera))state.camera=p.camera;
+    if(['all','local','remote','shared'].includes(p.filter))state.filter=p.filter;
+    if(Number.isInteger(p.minute)&&p.minute>=0&&p.minute<1440)state.minute=p.minute;
+    if(typeof p.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(p.date))state.date=p.date;
+    if(m.schemaVersion===2&&Array.isArray(p.libraries)){
+      const valid=p.libraries.slice(0,12).filter(l=>l&&/^[a-zA-Z0-9_-]{1,64}$/.test(l.id)&&['local','nas','external','s3'].includes(l.type)&&typeof l.name==='string'&&l.name.trim()&&Number.isInteger(l.retention)&&l.retention>=1&&l.retention<=3650&&Number.isInteger(l.quota)&&l.quota>0&&Number.isFinite(l.used)&&l.used>=0&&(l.type==='s3'?typeof l.endpoint==='string'&&typeof l.bucket==='string'&&typeof l.prefix==='string':typeof l.path==='string'));
+      if(valid.length&&new Set(valid.map(l=>l.id)).size===valid.length)state.libraries=valid.map(l=>({id:l.id,type:l.type,name:l.name.slice(0,32),path:(l.path||'').slice(0,256),endpoint:(l.endpoint||'').slice(0,256),bucket:(l.bucket||'').slice(0,63),region:(l.region||'').slice(0,64),prefix:(l.prefix||'').slice(0,128),pathStyle:Boolean(l.pathStyle),retention:l.retention,quota:l.quota,used:l.used,online:Boolean(l.online),writable:Boolean(l.writable),demo:Boolean(l.demo)}));
+    }
+    if(!library(state.defaultLibrary))state.defaultLibrary=state.libraries[0].id;
+    if(library(p.defaultLibrary))state.defaultLibrary=p.defaultLibrary;
+    if(p.libraryFilter==='all'||library(p.libraryFilter))state.libraryFilter=p.libraryFilter;
+    devices.forEach(d=>{if(p.recordingRoutes&&library(p.recordingRoutes[d.id]))state.recordingRoutes[d.id]=p.recordingRoutes[d.id];if(!library(state.recordingRoutes[d.id]))state.recordingRoutes[d.id]=state.defaultLibrary;});
+    if(m.schemaVersion!==2&&Number.isInteger(m.retentionDays)&&m.retentionDays>=1&&m.retentionDays<=3650)library(state.defaultLibrary).retention=m.retentionDays;
+    state.lens=p.lens===1&&device().lenses===2?1:0;state.quality=['2','3'].includes(p.quality)?p.quality:'2';
+    setPage(m.schemaVersion===2&&pages[m.page]?m.page:'libraries');
+  }
+  ['jj-library-path','jj-library-endpoint'].forEach(id=>$('#'+id).maxLength=256);
+  $('#jj-library-bucket').maxLength=63;$('#jj-library-region').maxLength=64;$('#jj-library-prefix').maxLength=128;
+  setPage('libraries');
+  if(window.openai)restore(window.openai.widgetState);
+  window.addEventListener('openai:set_globals',e=>{if(e.detail&&e.detail.globals&&e.detail.globals.widgetState)restore(e.detail.globals.widgetState);});
+  if(globalThis.Tweak){
+    const design={density:'comfortable',appearance:'auto'};
+    const renderDesign=()=>{root.dataset.density=design.density;root.style.colorScheme=design.appearance==='auto'?'light dark':design.appearance;};
+    const tweak=new Tweak({container:root,onChange:renderDesign});
+    tweak.addSelect(design,'density',{label:'信息密度',options:[{label:'舒展',value:'comfortable'},{label:'紧凑',value:'compact'}]});
+    tweak.addSelect(design,'appearance',{label:'外观',options:[{label:'跟随系统',value:'auto'},{label:'浅色',value:'light'},{label:'深色',value:'dark'}]});
+  }
+  window.addEventListener('pagehide',stopPlayback,{once:true});
+})();
+</script>

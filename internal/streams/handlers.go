@@ -62,7 +62,9 @@ func GetProducer(url string) (core.Producer, error) {
 		}
 
 		if handler, ok := handlers[scheme]; ok {
-			return handler(url)
+			producer, err := handler(url)
+			observeDial(url, err)
+			return producer, err
 		}
 	}
 

@@ -1,0 +1,117 @@
+# 见家本地首版
+
+工作分支 codex/xiaomi-platform-design，基于 xiaomi-remote 的 c87a431。入口 /platform/，通过 platform.enabled 显式启用。
+
+## 本次实现
+
+- 中文管理界面：总览、实时画面、录像回放、录像库、备份任务、设置及告警中心。
+- 按设备和镜头合并 Xiaomi 视频源，支持手动选择 C700 局域网或中继连接、双镜头分别观看和录像。
+- 每通道持续录制，默认约 60 秒、关键帧边界切片，原始音视频直接复制到 MKV。UTC 索引使用实际分片起止时间。
+- 本地目录、已挂载目录、外置目录与 S3 兼容存储驱动。库有独立配额、保留天数和写入开关。
+- 完成分片先暂存，目标库写入后完整回读校验 SHA-256，再保存恢复清单与索引，最后释放暂存。失败保留唯一源文件，有限自动重试并支持手动重试。
+- 多副本合并时间轴；按日期、通道和库查询，按时间定位、标记、原始文件下载，按需生成 H.264/AAC MP4 回放和裁切导出。连续播放遇到已知缺口会停止；导出遇到内部缺口会拒绝，提示分开导出。
+- 手动或按小时间隔跨库复制，重试时跳过经过重新校验的已有副本。文件库和对象库都可扫描清单、幂等重建索引。
+- SQLite WAL，一致性恢复包包含数据库快照、设备连接描述、库、策略、标记和时间轴。小米授权令牌、密码、S3 密钥不进入恢复包。
+- 恢复先预览；预览后配置变化会拒绝应用。应用前保存回滚点，导入使用事务，恢复的录像和备份策略全部暂停，库保持只读、等待手动检查。恢复不会删除原视频。
+- 健康依据实际媒体进展、分片完成时间和抽样解码。持久告警覆盖媒体停滞、分片未完成、可识别的授权失败、库不可用、配额、上传和任务失败。
+- 告警合并，确认独立于恢复，单条静默、跨日静默与恢复通知。站内通知保留最近 30 天、最多 500 条。
+- 目录身份标记验证挂载，os.Root 限制文件越界，拒绝重叠目录/对象前缀。保留策略保护未完成备份所需的源分片。
+
+## 构建和启动
+
+需要 Go 1.26 及以上、FFmpeg、FFprobe。FFmpeg 需支持 Matroska、H.264 与 AAC 编码。前端 Vue 3 / TypeScript / Vite 的生产文件嵌入 Go 二进制。
+
+在仓库根目录执行：
+
+~~~sh
+npm --prefix web/platform ci
+npm --prefix web/platform run build
+go build -o go2rtc .
+./go2rtc -config /绝对路径/go2rtc.yaml
+~~~
+
+在已有 streams / xiaomi 配置中加入下列内容，保留原有摄像头和账号信息：
+
+~~~yaml
+api:
+  listen: 127.0.0.1:11984
+rtsp:
+  listen: 127.0.0.1:11554
+webrtc:
+  listen: 127.0.0.1:11555
+
+platform:
+  enabled: true
+  data_dir: /绝对路径/见家运行数据
+  segment_seconds: 60
+  cache_bytes: 21474836480
+  library_roots:
+    - /绝对路径/录像根目录
+  credentials:
+    archive:
+      access_key: "${S3_ACCESS_KEY}"
+      secret_key: "${S3_SECRET_KEY}"
+~~~
+
+打开 http://127.0.0.1:11984/platform/。首次创建“日常录像库”，摄像头默认暂停录像。在“设置”中选择目标库、连接后启用。
+
+本次私有实测配置为 .local-platform/go2rtc.json，权限 0600，并被 Git 忽略。不要加入版本控制。对象库只填写凭据引用名，例如 archive；真实密钥由服务端读取。存储桶应提前创建。
+
+本次只在本机测试；挂载和外置目录驱动使用相同文件存储实现，不负责挂载设备或管理 NAS。
+
+## 录像、清理与恢复约定
+
+- 库必须是 library_roots 中的独立子目录，不能使用根目录本身，也不能使用运行数据库/凭据目录。
+- .jianjia-library.json 是库身份标记；挂载或标记丢失、身份不匹配时停止写入，不自动重建。
+- recordings/.../*.mkv 为完成的录像，旁边 .meta.json 包含通道、UTC 范围、编码、尺寸、大小和 SHA-256。
+- 运行目录的 stage 为待确认归档的唯一副本，cache 为对象读取缓存，exports 为兼容回放/导出，recovery 为恢复包与回滚点。
+- 会话时钟映射与 FFmpeg CSV 持久化。异常退出后，已关闭、可读取的分片重新进入归档；没有可靠结束信息的尾片保留在本机，不展示为正常录像。
+- 暂存达到配额会停止录制；文件卷可用空间小于 128 MB 时拒绝新写入。唯一暂存副本不参与普通库保留清理。
+- 库配额是写入上限，不会提前删除尚未过保留期的录像。标记也不会延长保留期。
+- 恢复包导入后先检查库和密钥，再手动启用策略。允许目录改变时会标为待关联，可编辑重新指定路径，原身份标记应保留。
+- 没有恢复包时仍可扫描已批准的库恢复录像索引；连接设备还需要原配置或恢复包中的源参数。授权密钥须另行提供。
+- 使用 SIGINT 或 SIGTERM 安全关闭，尝试封存末片。SIGKILL 后会保留未确认的尾片，不能承诺尾片完整。
+
+## 实际 API
+
+统一前缀 /api/platform/，继承 go2rtc 认证并拒绝跨站修改。
+
+| 接口 | 用途 |
+| --- | --- |
+| GET state | 通道、库、健康、策略、告警、通知和任务 |
+| GET segments?channel=&library=&from=&to= | UTC 范围查询，API 最多 10,000 片；后台备份按页完整扫描 |
+| PUT channels/{id}/recording | 开关、目标库、连接 |
+| POST libraries / PUT libraries/{id} | 创建、编辑库 |
+| POST libraries/{id}/check | 实际读写与校验 |
+| DELETE libraries/{id} | 移除空闲、非默认、无录像的库 |
+| POST jobs | copy、snapshot、reindex、replay、export |
+| POST jobs/{id}/retry | 重试失败或中断任务 |
+| GET jobs/{id}/file | 回放、导出、恢复包，支持 Range |
+| GET media/{location}/original | 下载已索引副本 |
+| POST backup-policies / PUT 或 DELETE backup-policies/{id} | 定期跨库复制 |
+| POST bookmarks / DELETE bookmarks/{id} | 时段标记 |
+| PUT alerts/{id} | 确认、静默 |
+| PUT notifications/{id} | 标为已读 |
+| PUT settings | 默认库、时区、静默和恢复通知 |
+| POST recovery/preview | multipart file 上传 ZIP |
+| POST recovery/apply | 应用预览 ID，返回回滚 ID |
+
+## 检查和已知边界
+
+~~~sh
+go test -race ./internal/platform ./cmd/xiaomi-probe ./pkg/xiaomi/...
+go vet ./internal/platform
+npm --prefix web/platform run build
+~~~
+
+S3 实测使用本机 SeaweedFS 4.02 容器，服务只发布 127.0.0.1:19333，没有使用外部对象存储。专项测试需要显式设置：
+
+~~~sh
+JIANJIA_TEST_S3=http://127.0.0.1:19333 go test -race -run TestS3RoundTripAndReindex ./internal/platform
+~~~
+
+测试凭据为 test-only-access / test-only-secret，测试创建随机桶，结束后清理该桶。只能使用独立的本地测试服务。
+
+这是可运行的本地首版，短时真实多路验证见 local-testing.md。尚未完成设计中的 24 小时持续录像、真实拔盘/磁盘耗尽、断电和外部云厂商兼容矩阵。浏览器回放先转码为兼容 MP4，长片段、高分辨率会有等待和 CPU 开销。时间轴按输入媒体时间映射到接收时钟，尚未做长时间 PTS 回绕与摄像头时钟漂移验证。
+
+站外邮件/微信/Webhook 通知、自动切换局域网/中继、复杂日历计划、多人权限和旧版无清单录像时间推断仍待后续实现。账号授权继续使用现有配置文件。

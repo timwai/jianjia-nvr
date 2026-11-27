@@ -1,0 +1,1748 @@
+<script setup lang="ts">
+import {
+  computed,
+  onMounted,
+  onBeforeUnmount,
+  reactive,
+  ref,
+  watch,
+} from "vue";
+import Player from "./Player.vue";
+type Item = Record<string, any>;
+const tabs = [
+  ["overview", "总览", "⌂"],
+  ["live", "实时画面", "◫"],
+  ["recordings", "录像回放", "◷"],
+  ["libraries", "录像库", "▱"],
+  ["backups", "备份任务", "⇅"],
+  ["settings", "设置", "⚙"],
+];
+const page = ref(location.hash.slice(1) || "overview");
+const titles: Item = {
+  overview: ["每一刻，都有迹可循。", "查看摄像头、录像和备份的实际状态。"],
+  live: ["家，就在眼前。", "选择画面开始观看，可同时查看双镜头。"],
+  recordings: ["回到想看的那一刻。", "时间轴合并所有录像库中的副本。"],
+  libraries: ["让录像，各得其所。", "管理本地、挂载目录、外置存储与对象存储。"],
+  backups: ["多一份，安心一点。", "归档录像副本，保留配置与时间轴索引。"],
+  settings: ["按你的习惯，安心运行。", "录像策略、告警静默与配置恢复。"],
+};
+const data = ref<Item>({
+  channels: [],
+  libraries: [],
+  policies: [],
+  health: [],
+  alerts: [],
+  jobs: [],
+  backup_policies: [],
+  settings: {},
+  notifications: [],
+  bookmarks: [],
+});
+const loading = ref(true),
+  connected = ref(false),
+  error = ref(""),
+  notice = ref(""),
+  busy = ref("");
+const settings = reactive<Item>({});
+let settingsLoaded = false;
+const alertOpen = ref(false),
+  showRecovered = ref(false),
+  watching = ref<string[]>([]);
+const today = () => {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 10);
+};
+const selectedDay = ref(today()),
+  selectedChannel = ref(""),
+  selectedLibrary = ref(""),
+  segments = ref<Item[]>([]),
+  truncated = ref(false);
+const activeSegment = ref<Item>(),
+  replayJob = ref(""),
+  replayURL = ref(""),
+  replayStatus = ref(""),
+  replayVideo = ref<HTMLVideoElement>();
+const rangeStart = ref(""),
+  rangeEnd = ref("");
+const locateTime = ref(""),
+  requestedSeek = ref(0),
+  bookmarkTitle = ref("");
+const modal = ref(""),
+  form = reactive<Item>({});
+const recovery = ref<Item>(),
+  rollbackID = ref(""),
+  fileInput = ref<HTMLInputElement>();
+let timer: ReturnType<typeof setInterval>;
+let refreshCount = 0;
+const API = new URL("../api/platform/", location.href).href;
+async function api(path: string, method = "GET", value?: unknown) {
+  const headers: Record<string, string> = {};
+  let body: BodyInit | undefined;
+  if (value instanceof FormData) body = value;
+  else if (value !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(value);
+  }
+  const r = await fetch(API + path, { method, headers, body });
+  const v = await r.json();
+  if (!r.ok) throw new Error(v.error || "请求失败");
+  return v;
+}
+async function act(key: string, fn: () => Promise<void>) {
+  if (busy.value) return;
+  busy.value = key;
+  error.value = "";
+  notice.value = "";
+  try {
+    await fn();
+    await refresh();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "操作未完成";
+  } finally {
+    busy.value = "";
+  }
+}
+function go(value: string) {
+  page.value = value;
+  location.hash = value;
+  error.value = "";
+  notice.value = "";
+}
+const channelName = (id: string) =>
+  data.value.channels.find((c: Item) => c.id === id)?.name || id;
+const libraryName = (id: string) =>
+  data.value.libraries.find((l: Item) => l.id === id)?.name || "全部录像库";
+const health = (id: string) =>
+  data.value.health.find((h: Item) => h.id === id) || {};
+const connection = (c: Item) => c.routes?.[policy(c.id).stream] || c.transport;
+const policy = (id: string) =>
+  data.value.policies.find((p: Item) => p.id === id) || {
+    id,
+    enabled: false,
+    library_id: data.value.settings.default_library,
+    stream: data.value.channels.find((c: Item) => c.id === id)?.stream,
+  };
+const fmt = (date?: string, full = false) =>
+  !date || date.startsWith("0001")
+    ? "尚无记录"
+    : new Date(date).toLocaleString(
+        "zh-CN",
+        full
+          ? { hour12: false }
+          : {
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+              hour12: false,
+            },
+      );
+const bytes = (n = 0) =>
+  n >= 1073741824
+    ? (n / 1073741824).toFixed(1) + " GB"
+    : n >= 1048576
+      ? (n / 1048576).toFixed(1) + " MB"
+      : (n / 1024).toFixed(0) + " KB";
+const duration = (s: Item) =>
+  Math.max(0, Math.round((+new Date(s.end) - +new Date(s.start)) / 1000)) +
+  " 秒";
+const names: Item = {
+  idle: "录像暂停",
+  unknown: "等待检测",
+  receiving: "接收画面",
+  recording: "录像正常",
+  stalled: "录像停滞",
+  unavailable: "连接异常",
+  auth_required: "授权待验证",
+  storage_unavailable: "录像库不可用",
+  ready: "可用",
+  unchecked: "待检测",
+  needs_relink: "待关联",
+  queued: "等待中",
+  running: "进行中",
+  completed: "已完成",
+  failed: "失败",
+  interrupted: "已中断",
+  expired: "已过期",
+  active: "待处理",
+  recovered: "已恢复",
+  local: "本地目录",
+  mount: "挂载目录",
+  external: "外置存储",
+  s3: "对象存储",
+  passed: "通过",
+  problem: "异常",
+  recovery: "恢复",
+};
+const label = (s: string) => names[s] || s;
+const activeAlerts = computed(() =>
+  data.value.alerts.filter((a: Item) => a.state === "active"),
+);
+const visibleAlerts = computed(() =>
+  data.value.alerts
+    .filter((a: Item) => showRecovered.value || a.state === "active")
+    .sort((a: Item, b: Item) => +new Date(b.last) - +new Date(a.last)),
+);
+const jobNames: Item = {
+  ingest: "分片归档",
+  copy: "录像备份",
+  snapshot: "配置与索引备份",
+  replay: "兼容回放",
+  export: "录像导出",
+  reindex: "索引重建",
+};
+const jobs = computed(() =>
+  [...data.value.jobs].sort(
+    (a: Item, b: Item) => +new Date(b.created) - +new Date(a.created),
+  ),
+);
+const deviceCount = computed(
+  () => new Set(data.value.channels.map((c: Item) => c.device_id)).size,
+);
+const recordingCount = computed(
+  () => data.value.policies.filter((p: Item) => p.enabled).length,
+);
+const mediaCount = computed(
+  () =>
+    data.value.health.filter((h: Item) =>
+      ["receiving", "recording"].includes(h.state),
+    ).length,
+);
+const usedBytes = computed(() =>
+  data.value.libraries.reduce((n: number, l: Item) => n + l.used_bytes, 0),
+);
+const filteredChannels = computed(() =>
+  selectedChannel.value
+    ? data.value.channels.filter((c: Item) => c.id === selectedChannel.value)
+    : data.value.channels,
+);
+const dayStart = computed(() => new Date(selectedDay.value + "T00:00:00"));
+const dayEnd = computed(() => {
+  const d = new Date(dayStart.value);
+  d.setDate(d.getDate() + 1);
+  return d;
+});
+const gaps = computed(() => {
+  const out: Item[] = [];
+  for (const c of filteredChannels.value) {
+    const list = segments.value
+      .filter((s) => s.channel_id === c.id)
+      .sort((a, b) => +new Date(a.start) - +new Date(b.start));
+    for (let i = 1; i < list.length; i++) {
+      const start = +new Date(list[i - 1].end),
+        end = +new Date(list[i].start);
+      if (end - start > 2000)
+        out.push({
+          channel: c.name,
+          start: new Date(start).toISOString(),
+          end: new Date(end).toISOString(),
+        });
+    }
+  }
+  return out;
+});
+function barStyle(s: Item) {
+  const start = +dayStart.value,
+    end = +dayEnd.value,
+    a = Math.max(start, +new Date(s.start)),
+    b = Math.min(end, +new Date(s.end));
+  return {
+    left: ((a - start) / (end - start)) * 100 + "%",
+    width: Math.max(0.2, ((b - a) / (end - start)) * 100) + "%",
+  };
+}
+async function refresh() {
+  try {
+    const v = await api("state");
+    data.value = v;
+    connected.value = true;
+    if (!settingsLoaded) {
+      Object.assign(settings, v.settings);
+      settingsLoaded = true;
+    }
+    if (!selectedChannel.value && v.channels.length)
+      selectedChannel.value = v.channels[0].id;
+    if (replayJob.value) {
+      const j = v.jobs.find((j: Item) => j.id === replayJob.value);
+      if (j?.state === "completed") {
+        replayURL.value = API + "jobs/" + j.id + "/file";
+        replayStatus.value = "";
+      } else if (j?.state === "failed" || j?.state === "interrupted") {
+        replayStatus.value = j.error || "回放准备失败";
+      } else replayStatus.value = "正在准备兼容画面…";
+    }
+  } catch (e) {
+    connected.value = false;
+    if (loading.value)
+      error.value = e instanceof Error ? e.message : "无法连接服务";
+  } finally {
+    loading.value = false;
+  }
+}
+async function loadSegments() {
+  try {
+    const params = new URLSearchParams({
+      channel: selectedChannel.value,
+      library: selectedLibrary.value,
+      from: dayStart.value.toISOString(),
+      to: dayEnd.value.toISOString(),
+    });
+    const v = await api("segments?" + params);
+    segments.value = v.segments;
+    truncated.value = v.truncated;
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "录像读取失败";
+  }
+}
+watch([selectedDay, selectedChannel, selectedLibrary], () => {
+  if (!loading.value) loadSegments();
+});
+watch(page, (p) => {
+  if (p === "recordings") loadSegments();
+});
+function toggleWatch(id: string) {
+  watching.value = watching.value.includes(id)
+    ? watching.value.filter((v) => v !== id)
+    : [...watching.value, id];
+}
+function watchDevice(deviceID: string) {
+  watching.value = data.value.channels
+    .filter((c: Item) => c.device_id === deviceID)
+    .map((c: Item) => c.id);
+  go("live");
+}
+async function savePolicy(c: Item, changes: Item) {
+  await act("policy-" + c.id, async () => {
+    await api("channels/" + c.id + "/recording", "PUT", {
+      ...policy(c.id),
+      ...changes,
+    });
+    notice.value = changes.enabled === false ? "录像已暂停" : "录像策略已保存";
+  });
+}
+async function playSegment(s: Item, seek = 0) {
+  await act("replay", async () => {
+    activeSegment.value = s;
+    replayURL.value = "";
+    requestedSeek.value = seek;
+    replayStatus.value = "正在准备兼容画面…";
+    const j = await api("jobs", "POST", {
+      kind: "replay",
+      source: s.locations[0].id,
+    });
+    replayJob.value = j.id;
+    rangeStart.value = localDate(s.start);
+    rangeEnd.value = localDate(s.end);
+  });
+}
+async function locate() {
+  const time = +new Date(locateTime.value);
+  const s = segments.value.find(
+    (s) =>
+      (!selectedChannel.value || s.channel_id === selectedChannel.value) &&
+      +new Date(s.start) <= time &&
+      +new Date(s.end) > time,
+  );
+  if (!s) {
+    notice.value = "此时间没有已索引的录像，请选择绿色覆盖的时段。";
+    return;
+  }
+  await playSegment(s, (time - +new Date(s.start)) / 1000);
+}
+async function saveBookmark() {
+  await act("bookmark", async () => {
+    await api("bookmarks", "POST", {
+      channel_id: selectedChannel.value,
+      title: bookmarkTitle.value,
+      start: new Date(rangeStart.value).toISOString(),
+      end: new Date(rangeEnd.value).toISOString(),
+    });
+    bookmarkTitle.value = "";
+    notice.value = "录像时段已标记";
+  });
+}
+function localDate(s: string) {
+  const d = new Date(s);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 19);
+}
+function adjacentSegment(step: number, continuous = false) {
+  const list = segments.value.filter(
+    (s) => s.channel_id === activeSegment.value?.channel_id,
+  );
+  const i = list.findIndex((s) => s.id === activeSegment.value?.id);
+  const next = list[i + step];
+  if (
+    continuous &&
+    next &&
+    +new Date(next.start) - +new Date(activeSegment.value?.end) > 2000
+  ) {
+    notice.value = "后续录像存在缺口，连续播放已停止。选择下一片可继续。";
+    return;
+  }
+  if (next) playSegment(next);
+}
+async function submitJob(kind: string, params: Item = {}) {
+  await act(kind, async () => {
+    await api("jobs", "POST", { kind, ...params });
+    notice.value = jobNames[kind] + "已加入任务队列";
+    if (kind === "export") go("backups");
+  });
+}
+function newLibrary(l?: Item) {
+  Object.keys(form).forEach((k) => delete form[k]);
+  Object.assign(
+    form,
+    l
+      ? { ...l, quota_gb: l.quota_bytes / 1073741824 }
+      : {
+          name: "",
+          type: "local",
+          path: "",
+          endpoint: "",
+          bucket: "",
+          region: "us-east-1",
+          prefix: "",
+          credential_ref: "",
+          path_style: true,
+          writable: true,
+          retention_days: 14,
+          quota_gb: 100,
+        },
+  );
+  modal.value = "library";
+}
+async function saveLibrary() {
+  await act("library", async () => {
+    const v: Item = {
+      ...form,
+      quota_bytes: Math.round(Number(form.quota_gb) * 1073741824),
+    };
+    delete v.quota_gb;
+    await api(
+      "libraries" + (form.id ? "/" + form.id : ""),
+      form.id ? "PUT" : "POST",
+      v,
+    );
+    modal.value = "";
+    notice.value = "录像库已保存，请运行检测确认可用";
+  });
+}
+function newBackup() {
+  Object.keys(form).forEach((k) => delete form[k]);
+  Object.assign(form, {
+    name: "每日录像备份",
+    source: data.value.settings.default_library,
+    target:
+      data.value.libraries.find(
+        (l: Item) => l.id !== data.value.settings.default_library,
+      )?.id || "",
+    channel_id: "",
+    interval_hours: 24,
+    enabled: true,
+  });
+  modal.value = "backup";
+}
+async function saveBackup() {
+  await act("backup-policy", async () => {
+    await api("backup-policies", "POST", form);
+    modal.value = "";
+    notice.value = "备份策略已保存";
+  });
+}
+async function previewRecovery(event: Event) {
+  const f = (event.target as HTMLInputElement).files?.[0];
+  if (!f) return;
+  await act("recovery-preview", async () => {
+    const v = new FormData();
+    v.append("file", f);
+    recovery.value = await api("recovery/preview", "POST", v);
+  });
+  if (fileInput.value) fileInput.value.value = "";
+}
+async function applyRecovery(id: string) {
+  await act("restore", async () => {
+    const v = await api("recovery/apply", "POST", { id });
+    rollbackID.value = v.rollback_id;
+    recovery.value = undefined;
+    settingsLoaded = false;
+    notice.value = "恢复完成。所有策略已暂停，请检查存储库后重新启用。";
+  });
+}
+function keydown(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    modal.value = "";
+    alertOpen.value = false;
+  }
+}
+onMounted(async () => {
+  window.addEventListener("keydown", keydown);
+  await refresh();
+  timer = setInterval(async () => {
+    await refresh();
+    if (page.value === "recordings" && ++refreshCount % 3 === 0) loadSegments();
+  }, 3000);
+});
+onBeforeUnmount(() => {
+  clearInterval(timer);
+  window.removeEventListener("keydown", keydown);
+});
+</script>
+
+<template>
+  <div class="app">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" @click.prevent="go('overview')"
+        ><span class="brand-symbol">见</span
+        ><span>见家<small>让时间留下来</small></span></a
+      >
+      <div class="nav-caption">我的空间</div>
+      <nav aria-label="主要导航">
+        <button
+          v-for="t in tabs"
+          :key="t[0]"
+          :class="{ selected: page === t[0] }"
+          @click="go(t[0])"
+        >
+          <span class="nav-icon" aria-hidden="true">{{ t[2] }}</span>{{ t[1]
+          }}<span v-if="t[0] === 'live'" class="nav-count">{{
+            data.channels.length
+          }}</span>
+        </button>
+      </nav>
+      <div class="sidebar-foot">
+        <span :class="['connection-dot', { offline: !connected }]"></span
+        >{{ connected ? "本地服务已连接" : "正在连接本地服务"
+        }}<small>录像留在你选择的地方</small>
+      </div>
+    </aside>
+    <main>
+      <header class="topbar">
+        <div>
+          <span class="space-label">我的摄像头</span
+          ><span class="top-divider">/</span
+          >{{ tabs.find((t) => t[0] === page)?.[1] }}
+        </div>
+        <div class="top-actions">
+          <span class="local-pill">本地运行</span
+          ><button
+            class="icon-button"
+            @click="alertOpen = true"
+            aria-label="打开告警中心"
+          >
+            ♧<span v-if="activeAlerts.length" class="alert-count">{{
+              activeAlerts.length
+            }}</span></button
+          ><span class="avatar">W</span>
+        </div>
+      </header>
+      <div class="content">
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow">
+              JIANJIA ·
+              {{
+                new Date().toLocaleDateString("zh-CN", {
+                  month: "long",
+                  day: "numeric",
+                  weekday: "long",
+                })
+              }}
+            </div>
+            <h1>{{ titles[page]?.[0] || "见家" }}</h1>
+            <p>{{ titles[page]?.[1] }}</p>
+          </div>
+          <button
+            v-if="page === 'libraries'"
+            class="primary"
+            @click="newLibrary()"
+          >
+            ＋ 添加录像库</button
+          ><button
+            v-if="page === 'backups'"
+            class="primary"
+            @click="newBackup()"
+          >
+            ＋ 新建备份策略</button
+          ><button v-if="page === 'overview'" @click="go('live')">
+            查看实时画面
+          </button>
+        </div>
+        <div v-if="error" class="message error" role="alert">
+          {{ error }}<button @click="error = ''">关闭</button>
+        </div>
+        <div v-if="notice" class="message success" role="status">
+          {{ notice }}<button @click="notice = ''">关闭</button>
+        </div>
+        <div v-if="!connected && !loading" class="message error">
+          与本地服务的连接已中断，显示的是最后一次成功获取的状态。
+        </div>
+        <div v-if="loading" class="empty panel">
+          正在读取本地设备与录像信息…
+        </div>
+
+        <template v-else-if="page === 'overview'">
+          <section class="stat-grid" aria-label="运行概况">
+            <article class="stat">
+              <span>已接入设备</span
+              ><strong
+                >{{ deviceCount
+                }}<small>台 / {{ data.channels.length }} 个通道</small></strong
+              >
+              <p>双镜头分别管理，共用设备</p>
+            </article>
+            <article class="stat">
+              <span>正在接收媒体</span
+              ><strong>{{ mediaCount }}<small>个通道</small></strong>
+              <p>{{ recordingCount }} 个通道已启用录像</p>
+            </article>
+            <article class="stat">
+              <span>录像占用</span><strong>{{ bytes(usedBytes) }}</strong>
+              <p>分布在 {{ data.libraries.length }} 个录像库</p>
+            </article>
+            <article class="stat">
+              <span>需要关注</span
+              ><strong :class="{ warn: activeAlerts.length }"
+                >{{ activeAlerts.length }}<small>项异常</small></strong
+              ><button class="text-button" @click="alertOpen = true">
+                打开告警中心
+              </button>
+            </article>
+          </section>
+          <div class="section-heading">
+            <h2>摄像头</h2>
+            <button class="text-button" @click="go('settings')">
+              管理录像策略
+            </button>
+          </div>
+          <section class="camera-grid">
+            <article
+              class="camera-card panel"
+              v-for="c in data.channels"
+              :key="c.id"
+            >
+              <button
+                class="camera-preview"
+                @click="watchDevice(c.device_id)"
+                :aria-label="'查看 ' + c.name + ' 实时画面'"
+              >
+                <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                  <rect x="7" y="11" width="29" height="25" rx="7" />
+                  <path d="m36 19 7-4v18l-7-4" />
+                  <circle cx="22" cy="23" r="6" /></svg
+                ><span>查看实时画面</span
+                ><span class="lens-tag">镜头 {{ c.lens }}</span>
+              </button>
+              <div class="camera-info">
+                <div>
+                  <h3>{{ c.name }}</h3>
+                  <span class="muted">{{
+                    connection(c) === "lan" ? "局域网直连" : "中继连接"
+                  }}</span>
+                </div>
+                <span
+                  :class="[
+                    'badge',
+                    health(c.id).state === 'recording' ? 'green' : 'neutral',
+                  ]"
+                  >{{ label(health(c.id).state) }}</span
+                >
+              </div>
+              <div class="camera-bottom">
+                <span>{{
+                  policy(c.id).enabled
+                    ? libraryName(policy(c.id).library_id)
+                    : "尚未启用录像"
+                }}</span><button
+                  class="text-button"
+                  @click="
+                    selectedChannel = c.id;
+                    go('recordings');
+                  "
+                >
+                  回放
+                </button>
+              </div>
+            </article>
+          </section>
+          <div class="two-column">
+            <section class="panel padded">
+              <div class="section-heading">
+                <h2>录像与备份</h2>
+                <button class="text-button" @click="go('backups')">
+                  全部任务
+                </button>
+              </div>
+              <div v-if="!jobs.length" class="empty compact">
+                还没有任务。启用录像后，完成的分片会自动归档。
+              </div>
+              <div v-for="j in jobs.slice(0, 4)" :key="j.id" class="list-row">
+                <div>
+                  <strong>{{ jobNames[j.kind] }}</strong><small>{{
+                    fmt(j.created, true)
+                  }}</small>
+                </div>
+                <span
+                  :class="[
+                    'badge',
+                    j.state === 'completed'
+                      ? 'green'
+                      : j.state === 'failed'
+                        ? 'red'
+                        : 'neutral',
+                  ]"
+                  >{{ label(j.state) }}</span
+                >
+              </div>
+            </section>
+            <section class="panel padded">
+              <div class="section-heading">
+                <h2>值得留意</h2>
+                <button class="text-button" @click="alertOpen = true">
+                  告警中心
+                </button>
+              </div>
+              <div v-if="!activeAlerts.length" class="empty compact">
+                <span class="check-circle">✓</span>目前没有未恢复的异常
+              </div>
+              <div v-for="a in activeAlerts.slice(0, 3)" class="alert-row">
+                <span class="warning-mark">!</span>
+                <div>
+                  <strong>{{ a.message }}</strong><small
+                    >{{ fmt(a.last, true) }} · 已合并 {{ a.count }} 次</small
+                  >
+                </div>
+              </div>
+            </section>
+          </div>
+        </template>
+
+        <template v-else-if="page === 'live'">
+          <div class="filter-bar">
+            <span>{{ watching.length }} 个画面已打开</span
+            ><button v-if="watching.length" @click="watching = []">
+              关闭全部画面</button
+            ><span class="muted push">画面默认静音，可在播放器中开启声音</span>
+          </div>
+          <section class="live-grid">
+            <article
+              class="panel live-card"
+              v-for="c in data.channels"
+              :key="c.id"
+            >
+              <div class="section-heading">
+                <div>
+                  <h2>{{ c.name }}</h2>
+                  <span class="muted">{{ c.model }} · 镜头 {{ c.lens }}</span>
+                </div>
+                <button @click="toggleWatch(c.id)">
+                  {{ watching.includes(c.id) ? "关闭画面" : "打开画面" }}
+                </button>
+              </div>
+              <div class="live-screen">
+                <Player
+                  v-if="watching.includes(c.id)"
+                  :stream="policy(c.id).stream || c.stream"
+                /><button
+                  v-else
+                  class="screen-button"
+                  @click="toggleWatch(c.id)"
+                >
+                  <span class="play-symbol">▷</span>点击打开实时画面
+                </button>
+              </div>
+              <div class="live-footer">
+                <span
+                  >{{ connection(c) === "lan" ? "局域网" : "中继" }} ·
+                  {{ label(health(c.id).state) }}</span
+                ><button
+                  class="text-button"
+                  @click="watchDevice(c.device_id)"
+                  v-if="
+                    data.channels.filter(
+                      (v: Item) => v.device_id === c.device_id,
+                    ).length > 1
+                  "
+                >
+                  同时打开双镜头</button
+                ><button
+                  class="text-button"
+                  @click="
+                    selectedChannel = c.id;
+                    go('recordings');
+                  "
+                >
+                  录像回放
+                </button>
+              </div>
+            </article>
+          </section>
+        </template>
+
+        <template v-else-if="page === 'recordings'">
+          <div class="filter-bar">
+            <label
+              >摄像头<select v-model="selectedChannel">
+                <option value="">全部摄像头</option>
+                <option v-for="c in data.channels" :value="c.id">
+                  {{ c.name }}
+                </option>
+              </select></label
+            ><label>日期<input type="date" v-model="selectedDay" /></label
+            ><label
+              >录像库<select v-model="selectedLibrary">
+                <option value="">合并全部录像库</option>
+                <option v-for="l in data.libraries" :value="l.id">
+                  {{ l.name }}
+                </option>
+              </select></label
+            ><button class="push" @click="loadSegments()">刷新索引</button>
+          </div>
+          <div class="filter-bar">
+            <label
+              >定位时间<input
+                type="datetime-local"
+                step="1"
+                v-model="locateTime" /></label
+            ><button :disabled="!locateTime || !!busy" @click="locate()">
+              定位并播放
+            </button>
+          </div>
+          <section class="panel replay-panel">
+            <div class="replay-screen">
+              <video
+                v-if="replayURL"
+                ref="replayVideo"
+                :src="replayURL"
+                controls
+                autoplay
+                playsinline
+                @loadedmetadata="
+                  replayVideo && (replayVideo.currentTime = requestedSeek)
+                "
+                @ended="adjacentSegment(1, true)"
+              ></video>
+              <div v-else class="replay-placeholder">
+                <span class="large-clock">◷</span
+                ><strong>{{ replayStatus || "选择时间轴上的录像" }}</strong>
+                <p>原始录像独立保留，回放按需生成兼容画面。</p>
+              </div>
+            </div>
+            <div class="replay-caption">
+              <div>
+                <strong>{{
+                  activeSegment
+                    ? channelName(activeSegment.channel_id)
+                    : "录像回放"
+                }}</strong><span>{{
+                  activeSegment
+                    ? fmt(activeSegment.start, true) +
+                      " — " +
+                      fmt(activeSegment.end)
+                    : "绿色表示已有录像，空白表示没有已索引的分片"
+                }}</span>
+              </div>
+              <button
+                :disabled="!activeSegment || !!busy"
+                @click="adjacentSegment(-1)"
+              >
+                上一片</button
+              ><button
+                :disabled="!activeSegment || !!busy"
+                @click="adjacentSegment(1)"
+              >
+                下一片
+              </button>
+            </div>
+            <div class="timeline">
+              <div class="time-labels">
+                <span v-for="n in 7"
+                  >{{ String((n - 1) * 4).padStart(2, "0") }}:00</span
+                >
+              </div>
+              <div
+                class="timeline-row"
+                v-for="c in filteredChannels"
+                :key="c.id"
+              >
+                <span>{{ c.name }}</span>
+                <div class="time-track">
+                  <button
+                    v-for="s in segments.filter((s) => s.channel_id === c.id)"
+                    :key="s.id"
+                    :style="barStyle(s)"
+                    :class="{ active: activeSegment?.id === s.id }"
+                    @click="playSegment(s)"
+                    :aria-label="c.name + ' ' + fmt(s.start) + ' 录像'"
+                    :title="fmt(s.start) + ' · ' + duration(s)"
+                  ></button>
+                </div>
+              </div>
+            </div>
+          </section>
+          <div v-if="truncated" class="message error">
+            本次返回了 10,000 个分片，请缩小日期或摄像头范围。
+          </div>
+          <div v-if="gaps.length" class="gap-note">
+            {{ gaps.length }} 处已知分片间隔超过 2 秒。录像空白不会被标为正常。
+          </div>
+          <section class="panel padded export-bar">
+            <div>
+              <h2>导出一段录像</h2>
+              <p class="muted">
+                按实际时间裁切为
+                MP4；有缺口的范围需分开导出。标记不会延长录像保留期。
+              </p>
+            </div>
+            <label
+              >从<input
+                type="datetime-local"
+                step="1"
+                v-model="rangeStart" /></label
+            ><label
+              >至<input
+                type="datetime-local"
+                step="1"
+                v-model="rangeEnd" /></label
+            ><button
+              class="primary"
+              :disabled="!selectedChannel || !rangeStart || !rangeEnd || !!busy"
+              @click="
+                submitJob('export', {
+                  channel_id: selectedChannel,
+                  start: new Date(rangeStart).toISOString(),
+                  end: new Date(rangeEnd).toISOString(),
+                })
+              "
+            >
+              生成导出文件
+            </button>
+            <label
+              >标记名称<input
+                v-model="bookmarkTitle"
+                maxlength="200"
+                placeholder="例如：门口来访" /></label
+            ><button
+              :disabled="
+                !bookmarkTitle.trim() ||
+                !selectedChannel ||
+                !rangeStart ||
+                !rangeEnd ||
+                !!busy
+              "
+              @click="saveBookmark()"
+            >
+              标记此时段
+            </button>
+          </section>
+          <section
+            v-if="data.bookmarks?.length"
+            class="panel padded"
+            style="margin-bottom: 24px"
+          >
+            <h2>已标记的时段</h2>
+            <div
+              v-for="mark in data.bookmarks.filter(
+                (m: Item) =>
+                  !selectedChannel || m.channel_id === selectedChannel,
+              )"
+              :key="mark.id"
+              class="list-row"
+            >
+              <div>
+                <strong>{{ mark.title }}</strong><small
+                  >{{ channelName(mark.channel_id) }} ·
+                  {{ fmt(mark.start, true) }} — {{ fmt(mark.end) }}</small
+                >
+              </div>
+              <button
+                @click="
+                  selectedDay = localDate(mark.start).slice(0, 10);
+                  selectedChannel = mark.channel_id;
+                  rangeStart = localDate(mark.start);
+                  rangeEnd = localDate(mark.end);
+                  locateTime = localDate(mark.start);
+                  loadSegments();
+                "
+              >
+                定位时段</button
+              ><button
+                class="text-button"
+                :disabled="!!busy"
+                @click="
+                  act('delete-mark', async () => {
+                    await api('bookmarks/' + mark.id, 'DELETE');
+                  })
+                "
+              >
+                移除标记
+              </button>
+            </div>
+          </section>
+          <section class="panel">
+            <div class="section-heading padded">
+              <h2>
+                已完成的分片 <small>{{ segments.length }}</small>
+              </h2>
+              <span class="muted">副本合并显示</span>
+            </div>
+            <div v-if="!segments.length" class="empty">
+              <span class="large-clock">◷</span>这一天还没有录像
+              <p>在「设置」中启用摄像头录像，完成的分片会出现在这里。</p>
+            </div>
+            <div
+              v-for="s in [...segments].reverse().slice(0, 100)"
+              :key="s.id"
+              class="segment-row"
+            >
+              <button
+                class="segment-play"
+                :disabled="!!busy"
+                @click="playSegment(s)"
+                :aria-label="'播放 ' + fmt(s.start)"
+              >
+                ▷
+              </button>
+              <div>
+                <strong>{{ fmt(s.start) }} — {{ fmt(s.end) }}</strong
+                ><small
+                  >{{ channelName(s.channel_id) }} ·
+                  {{ s.codec.toUpperCase() }} · {{ s.width }} × {{ s.height }} ·
+                  {{ duration(s) }}</small
+                >
+              </div>
+              <div class="copy-tags">
+                <span v-for="loc in s.locations" class="badge neutral">{{
+                  libraryName(loc.library_id)
+                }}</span>
+              </div>
+              <a
+                :href="API + 'media/' + s.locations[0].id + '/original'"
+                class="text-button"
+                >原始文件</a
+              >
+            </div>
+            <p v-if="segments.length > 100" class="muted padded">
+              列表显示最新 100 片，时间轴包含本次查询的全部分片。
+            </p>
+          </section>
+        </template>
+
+        <template v-else-if="page === 'libraries'">
+          <div class="info-strip">
+            <span class="check-circle">✓</span>
+            <div>
+              <strong>同一时间轴，不同存储位置</strong>
+              <p>
+                录像先在本机完成分片，复制并校验后写入目标库。未完成上传的唯一副本会继续保留。
+              </p>
+            </div>
+          </div>
+          <section class="library-grid">
+            <article
+              class="panel library-card"
+              v-for="l in data.libraries"
+              :key="l.id"
+            >
+              <div class="section-heading">
+                <span class="storage-icon">{{
+                  l.type === "s3" ? "☁" : "▱"
+                }}</span><span
+                  :class="[
+                    'badge',
+                    l.state === 'ready'
+                      ? 'green'
+                      : l.state === 'unavailable'
+                        ? 'red'
+                        : 'neutral',
+                  ]"
+                  >{{ label(l.state) }}</span
+                >
+              </div>
+              <h2>
+                {{ l.name }}
+                <span
+                  v-if="l.id === data.settings.default_library"
+                  class="badge neutral"
+                  >默认</span
+                >
+              </h2>
+              <p class="muted">
+                {{ label(l.type) }} · {{ l.writable ? "可写入" : "只读" }}
+              </p>
+              <code>{{
+                l.type === "s3"
+                  ? l.endpoint + "/" + l.bucket + "/" + l.prefix
+                  : l.path || "等待重新关联目录"
+              }}</code>
+              <div class="capacity-label">
+                <strong>{{ bytes(l.used_bytes) }}</strong><span>{{
+                  l.quota_bytes ? "配额 " + bytes(l.quota_bytes) : "未设置配额"
+                }}</span>
+              </div>
+              <div class="capacity-bar">
+                <span
+                  :style="{
+                    width:
+                      Math.min(
+                        100,
+                        l.quota_bytes
+                          ? (l.used_bytes / l.quota_bytes) * 100
+                          : 0,
+                      ) + '%',
+                  }"
+                ></span>
+              </div>
+              <div class="library-meta">
+                <span
+                  >保留
+                  {{
+                    l.retention_days ? l.retention_days + " 天" : "直至手动处理"
+                  }}</span
+                ><span>SHA-256 校验</span>
+              </div>
+              <div class="card-actions">
+                <button
+                  :disabled="!!busy"
+                  @click="
+                    act('check-' + l.id, async () => {
+                      await api('libraries/' + l.id + '/check', 'POST', {});
+                      notice = l.writable
+                        ? '读写与校验检测通过'
+                        : '只读连接检测通过';
+                    })
+                  "
+                >
+                  检测连接</button
+                ><button @click="newLibrary(l)">编辑</button
+                ><button
+                  class="text-button"
+                  :disabled="!!busy"
+                  @click="submitJob('reindex', { target: l.id })"
+                >
+                  扫描重建索引
+                </button>
+              </div>
+            </article>
+            <button class="add-library" @click="newLibrary()">
+              <span>＋</span><strong>添加一个录像库</strong
+              ><small>本地 · 挂载目录 · 外置 · S3</small>
+            </button>
+          </section>
+          <p class="footnote">
+            目录需要预先创建在本机允许的存储根目录内。挂载目录与外置存储会检查身份标记，避免挂载消失后误写到其他磁盘。
+          </p>
+        </template>
+
+        <template v-else-if="page === 'backups'">
+          <section class="panel padded snapshot-callout">
+            <span class="storage-icon">▧</span>
+            <div>
+              <h2>把配置与时间轴，也留一份。</h2>
+              <p class="muted">
+                恢复包包含设备描述、存储库、任务策略和一致性索引快照；授权密钥由本机单独保存。
+              </p>
+            </div>
+            <button :disabled="!!busy" @click="submitJob('snapshot')">
+              生成恢复包
+            </button>
+          </section>
+          <div class="section-heading">
+            <h2>备份策略</h2>
+            <button @click="newBackup()">新建策略</button>
+          </div>
+          <section class="panel">
+            <div v-if="!data.backup_policies.length" class="empty compact">
+              还没有自动备份策略。添加第二个录像库后，可以设置定期复制。
+            </div>
+            <div
+              class="backup-row"
+              v-for="b in data.backup_policies"
+              :key="b.id"
+            >
+              <div>
+                <strong>{{ b.name }}</strong><small
+                  >{{ libraryName(b.source) }} → {{ libraryName(b.target) }} ·
+                  每 {{ b.interval_hours }} 小时</small
+                ><small>上次调度：{{ fmt(b.last_run, true) }}</small>
+              </div>
+              <span :class="['badge', b.enabled ? 'green' : 'neutral']">{{
+                b.enabled ? "自动运行" : "已暂停"
+              }}</span><button
+                :disabled="!!busy"
+                @click="
+                  submitJob('copy', {
+                    source: b.source,
+                    target: b.target,
+                    channel_id: b.channel_id,
+                  })
+                "
+              >
+                立即备份</button
+              ><button
+                :disabled="!!busy"
+                @click="
+                  act('backup-toggle', async () => {
+                    await api('backup-policies/' + b.id, 'PUT', {
+                      ...b,
+                      enabled: !b.enabled,
+                    });
+                  })
+                "
+              >
+                {{ b.enabled ? "暂停" : "启用" }}
+              </button>
+            </div>
+          </section>
+          <div class="section-heading">
+            <h2>任务记录</h2>
+            <span class="muted">失败的任务保留错误原因，可手动重试</span>
+          </div>
+          <section class="panel">
+            <div v-if="!jobs.length" class="empty">还没有任务记录</div>
+            <div class="job-row" v-for="j in jobs.slice(0, 100)" :key="j.id">
+              <div class="job-icon">
+                {{
+                  j.kind === "snapshot" ? "▧" : j.kind === "copy" ? "⇅" : "◷"
+                }}
+              </div>
+              <div class="job-description">
+                <strong>{{ jobNames[j.kind] }}</strong><small
+                  >{{ j.channel_id ? channelName(j.channel_id) + " · " : ""
+                  }}{{ fmt(j.created, true)
+                  }}{{ j.target ? " · " + libraryName(j.target) : "" }}</small
+                >
+                <p v-if="j.error" class="error-text">{{ j.error }}</p>
+              </div>
+              <div class="job-progress" v-if="j.state === 'running'">
+                <span :style="{ width: j.progress + '%' }"></span>
+              </div>
+              <span
+                :class="[
+                  'badge',
+                  j.state === 'completed'
+                    ? 'green'
+                    : j.state === 'failed'
+                      ? 'red'
+                      : 'neutral',
+                ]"
+                >{{ label(j.state)
+                }}{{
+                  j.state === "running" ? " " + j.progress + "%" : ""
+                }}</span
+              ><button
+                v-if="['failed', 'interrupted'].includes(j.state)"
+                :disabled="!!busy"
+                @click="
+                  act('retry', async () => {
+                    await api('jobs/' + j.id + '/retry', 'POST', {});
+                  })
+                "
+              >
+                重试</button
+              ><a
+                v-if="
+                  (j.state === 'completed' ||
+                    (j.kind === 'snapshot' && j.state === 'failed')) &&
+                  ['snapshot', 'export', 'replay'].includes(j.kind)
+                "
+                :href="API + 'jobs/' + j.id + '/file?download=1'"
+                class="button-link"
+                >下载</a
+              >
+            </div>
+          </section>
+        </template>
+
+        <template v-else-if="page === 'settings'">
+          <section class="panel">
+            <div class="section-heading padded">
+              <div>
+                <h2>摄像头与录像</h2>
+                <p class="muted">
+                  每个镜头独立设置。约
+                  {{ data.segment_seconds }} 秒分片，原始音视频不重新编码。
+                </p>
+              </div>
+            </div>
+            <div class="record-policy" v-for="c in data.channels" :key="c.id">
+              <div>
+                <strong>{{ c.name }}</strong><small
+                  >{{ c.model }} · 镜头 {{ c.lens }}</small
+                >
+              </div>
+              <label
+                >连接<select
+                  :value="policy(c.id).stream"
+                  :disabled="!!busy"
+                  @change="
+                    savePolicy(c, {
+                      stream: ($event.target as HTMLSelectElement).value,
+                    })
+                  "
+                >
+                  <option v-for="stream in c.alternatives" :value="stream">
+                    {{ stream }}
+                  </option>
+                </select></label
+              ><label
+                >录像库<select
+                  :value="policy(c.id).library_id"
+                  :disabled="!!busy"
+                  @change="
+                    savePolicy(c, {
+                      library_id: ($event.target as HTMLSelectElement).value,
+                    })
+                  "
+                >
+                  <option
+                    v-for="l in data.libraries.filter((l: Item) => l.writable)"
+                    :value="l.id"
+                  >
+                    {{ l.name }}
+                  </option>
+                </select></label
+              ><button
+                :class="policy(c.id).enabled ? '' : 'primary'"
+                :disabled="!!busy"
+                @click="savePolicy(c, { enabled: !policy(c.id).enabled })"
+              >
+                {{ policy(c.id).enabled ? "暂停录像" : "启用录像" }}
+              </button>
+            </div>
+          </section>
+          <div class="section-heading">
+            <h2>录像健康</h2>
+            <span class="muted">状态以媒体进展与已完成分片为依据</span>
+          </div>
+          <section class="panel">
+            <div v-for="c in data.channels" :key="c.id" class="health-row">
+              <div>
+                <strong>{{ c.name }}</strong><small>{{
+                  health(c.id).reason
+                }}</small>
+              </div>
+              <span
+                :class="[
+                  'badge',
+                  ['recording', 'receiving'].includes(health(c.id).state)
+                    ? 'green'
+                    : ['stalled', 'unavailable'].includes(health(c.id).state)
+                      ? 'red'
+                      : 'neutral',
+                ]"
+                >{{ label(health(c.id).state) }}</span
+              >
+              <div>
+                <small>最后媒体进展</small>{{ fmt(health(c.id).last_media) }}
+              </div>
+              <div>
+                <small>最后完成分片</small>{{ fmt(health(c.id).last_segment) }}
+              </div>
+              <div>
+                <small>抽样解码</small
+                >{{
+                  health(c.id).decode_result
+                    ? label(health(c.id).decode_result)
+                    : "尚未检查"
+                }}
+              </div>
+            </div>
+          </section>
+          <div class="two-column">
+            <section class="panel padded">
+              <h2>告警与静默</h2>
+              <p class="muted">
+                同类异常合并显示；确认处理与异常恢复分别记录。静默期间告警照常保留，通知稍后显示。
+              </p>
+              <form
+                class="settings-form"
+                @submit.prevent="
+                  act('settings', async () => {
+                    await api('settings', 'PUT', settings);
+                    notice = '设置已保存';
+                  })
+                "
+              >
+                <label
+                  >默认录像库<select v-model="settings.default_library">
+                    <option v-for="l in data.libraries" :value="l.id">
+                      {{ l.name }}
+                    </option>
+                  </select></label
+                >
+                <div class="field-pair">
+                  <label
+                    >静默开始<input
+                      type="time"
+                      v-model="settings.quiet_start" /></label
+                  ><label
+                    >静默结束<input type="time" v-model="settings.quiet_end"
+                  /></label>
+                </div>
+                <label
+                  >时区<input
+                    v-model="settings.timezone"
+                    placeholder="Asia/Shanghai" /></label
+                ><label class="checkbox-label"
+                  ><input
+                    type="checkbox"
+                    v-model="settings.recovery_notifications"
+                  />显示异常恢复通知</label
+                ><button class="primary" :disabled="!!busy">保存设置</button>
+              </form>
+            </section>
+            <section class="panel padded">
+              <h2>配置与索引恢复</h2>
+              <p class="muted">
+                先查看恢复预览，再应用。应用前自动保存回滚点，恢复的录像和备份策略会保持暂停。
+              </p>
+              <div class="recovery-actions">
+                <button :disabled="!!busy" @click="submitJob('snapshot')">
+                  生成恢复包</button
+                ><button :disabled="!!busy" @click="fileInput?.click()">
+                  选择恢复包</button
+                ><input
+                  ref="fileInput"
+                  type="file"
+                  accept=".zip"
+                  class="visually-hidden"
+                  @change="previewRecovery"
+                />
+              </div>
+              <div v-if="recovery" class="recovery-preview">
+                <h3>恢复预览</h3>
+                <p>{{ fmt(recovery.created, true) }}</p>
+                <strong
+                  >{{ recovery.channels }} 个通道 ·
+                  {{ recovery.libraries }} 个录像库 ·
+                  {{ recovery.segments }} 个分片</strong
+                >
+                <ul>
+                  <li v-for="warning in recovery.warnings">{{ warning }}</li>
+                </ul>
+                <details>
+                  <summary>查看将恢复的设备和录像库</summary>
+                  <p v-for="c in recovery.channel_details" :key="c.id">
+                    {{ c.name }} · {{ c.model
+                    }}<span
+                      v-for="source in c.sources"
+                      :key="source.name"
+                      class="muted"
+                    >
+                      / {{ source.name }}：{{ source.host }}</span
+                    >
+                  </p>
+                  <p v-for="l in recovery.library_details" :key="l.id">
+                    {{ l.name }} ·
+                    {{
+                      l.type === "s3"
+                        ? l.endpoint + "/" + l.bucket + "/" + l.prefix
+                        : l.path
+                    }}
+                  </p>
+                </details>
+                <button
+                  class="primary"
+                  :disabled="!!busy"
+                  @click="applyRecovery(recovery.id)"
+                >
+                  应用此恢复包</button
+                ><button @click="recovery = undefined">取消</button>
+              </div>
+              <div v-if="rollbackID" class="message success">
+                已保留应用前的回滚点。<button
+                  :disabled="!!busy"
+                  @click="applyRecovery(rollbackID)"
+                >
+                  恢复到上一状态
+                </button>
+              </div>
+              <hr />
+              <h3>本地暂存</h3>
+              <p>
+                {{ bytes(data.cache_used) }} / {{ bytes(data.cache_bytes)
+                }}<span class="muted"> · 含待归档分片、回放与导出缓存</span>
+              </p>
+            </section>
+          </div>
+        </template>
+        <footer>
+          见家 <span>·</span> 留下影像，也留住安心。<span class="push"
+            >小米摄像头 · 本地管理</span
+          >
+        </footer>
+      </div>
+    </main>
+
+    <div class="overlay" v-if="modal" @click.self="modal = ''">
+      <section
+        class="dialog"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="modal === 'library' ? '录像库配置' : '备份策略'"
+      >
+        <div class="section-heading">
+          <h2>
+            {{
+              modal === "library"
+                ? form.id
+                  ? "编辑录像库"
+                  : "添加录像库"
+                : "新建备份策略"
+            }}
+          </h2>
+          <button
+            class="icon-button"
+            @click="modal = ''"
+            aria-label="关闭对话框"
+          >
+            ×
+          </button>
+        </div>
+        <form
+          v-if="modal === 'library'"
+          @submit.prevent="saveLibrary()"
+          class="settings-form"
+        >
+          <label
+            >名称<input
+              v-model="form.name"
+              required
+              maxlength="100"
+              placeholder="例如：日常录像库" /></label
+          ><label
+            >存储类型<select v-model="form.type">
+              <option value="local">本地目录</option>
+              <option value="mount">NAS 挂载目录</option>
+              <option value="external">外置存储</option>
+              <option value="s3">S3 兼容对象存储</option>
+            </select></label
+          ><label v-if="form.type !== 's3'"
+            >目录<input
+              v-model="form.path"
+              placeholder="/绝对路径/录像目录"
+              required /></label
+          ><template v-else
+            ><label
+              >服务地址<input
+                v-model="form.endpoint"
+                placeholder="https://s3.example.com"
+                required
+            /></label>
+            <div class="field-pair">
+              <label>存储桶<input v-model="form.bucket" required /></label
+              ><label
+                >区域<input v-model="form.region" placeholder="us-east-1"
+              /></label>
+            </div>
+            <label
+              >对象前缀<input
+                v-model="form.prefix"
+                placeholder="留空会自动分配独立前缀" /></label
+            ><label
+              >凭据引用<input
+                v-model="form.credential_ref"
+                placeholder="本机配置中的凭据名称"
+                required /></label
+            ><label class="checkbox-label"
+              ><input
+                type="checkbox"
+                v-model="form.path_style"
+              />使用路径格式访问存储桶</label
+            ></template
+          >
+          <div class="field-pair">
+            <label
+              >容量配额 / GB<input
+                type="number"
+                min="0"
+                step="0.1"
+                v-model.number="form.quota_gb"
+              /><small>0 表示不限制</small></label
+            ><label
+              >保留天数<input
+                type="number"
+                min="0"
+                v-model.number="form.retention_days"
+              /><small>0 表示不自动清理</small></label
+            >
+          </div>
+          <label class="checkbox-label"
+            ><input
+              type="checkbox"
+              v-model="form.writable"
+            />允许写入与按策略清理</label
+          >
+          <div class="dialog-actions">
+            <button type="button" @click="modal = ''">取消</button
+            ><button class="primary" :disabled="!!busy">
+              {{ busy === "library" ? "正在保存…" : "保存录像库" }}
+            </button>
+          </div>
+        </form>
+        <form v-else @submit.prevent="saveBackup()" class="settings-form">
+          <label>策略名称<input v-model="form.name" required /></label
+          ><label
+            >来源录像库<select v-model="form.source" required>
+              <option v-for="l in data.libraries" :value="l.id">
+                {{ l.name }}
+              </option>
+            </select></label
+          ><label
+            >目标录像库<select v-model="form.target" required>
+              <option value="" disabled>选择另一录像库</option>
+              <option
+                v-for="l in data.libraries.filter(
+                  (l: Item) => l.id !== form.source && l.writable,
+                )"
+                :value="l.id"
+              >
+                {{ l.name }}
+              </option>
+            </select></label
+          ><label
+            >摄像头<select v-model="form.channel_id">
+              <option value="">全部摄像头</option>
+              <option v-for="c in data.channels" :value="c.id">
+                {{ c.name }}
+              </option>
+            </select></label
+          ><label
+            >运行间隔 / 小时<input
+              type="number"
+              min="1"
+              max="168"
+              v-model.number="form.interval_hours"
+              required /></label
+          ><label class="checkbox-label"
+            ><input
+              type="checkbox"
+              v-model="form.enabled"
+            />保存后启用自动备份</label
+          >
+          <div class="dialog-actions">
+            <button type="button" @click="modal = ''">取消</button
+            ><button class="primary" :disabled="!!busy">保存策略</button>
+          </div>
+        </form>
+        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      </section>
+    </div>
+
+    <div
+      v-if="alertOpen"
+      class="drawer-overlay"
+      @click.self="alertOpen = false"
+    >
+      <aside
+        class="alert-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="告警中心"
+      >
+        <div class="section-heading">
+          <div>
+            <h2>
+              告警中心
+              <span class="badge red" v-if="activeAlerts.length">{{
+                activeAlerts.length
+              }}</span>
+            </h2>
+            <p class="muted">发现异常，也记录恢复。</p>
+          </div>
+          <button
+            class="icon-button"
+            aria-label="关闭告警中心"
+            @click="alertOpen = false"
+          >
+            ×
+          </button>
+        </div>
+        <label class="checkbox-label"
+          ><input
+            type="checkbox"
+            v-model="showRecovered"
+          />显示已恢复的记录</label
+        >
+        <div v-if="!visibleAlerts.length" class="empty">
+          <span class="check-circle">✓</span>目前没有待处理的告警
+        </div>
+        <article v-for="a in visibleAlerts" :key="a.id" class="alert-item">
+          <div class="section-heading">
+            <span :class="['badge', a.state === 'active' ? 'red' : 'green']">{{
+              label(a.state)
+            }}</span><small>{{ fmt(a.last, true) }}</small>
+          </div>
+          <h3>{{ a.message }}</h3>
+          <p class="muted">
+            {{ channelName(a.scope) }} · 合并 {{ a.count }} 次
+          </p>
+          <p v-if="a.acknowledged" class="muted">
+            已确认处理{{ a.state === "active" ? "，等待实际恢复" : "" }}
+          </p>
+          <p v-if="a.silenced_until" class="muted">
+            静默至 {{ fmt(a.silenced_until, true) }}
+          </p>
+          <div class="card-actions">
+            <button
+              v-if="!a.acknowledged"
+              :disabled="!!busy"
+              @click="
+                act('ack', async () => {
+                  await api('alerts/' + a.id, 'PUT', { acknowledged: true });
+                })
+              "
+            >
+              确认处理</button
+            ><button
+              v-if="a.state === 'active'"
+              :disabled="!!busy"
+              @click="
+                act('silence', async () => {
+                  await api('alerts/' + a.id, 'PUT', { silence_minutes: 60 });
+                })
+              "
+            >
+              静默 1 小时
+            </button>
+          </div>
+        </article>
+        <h3 style="margin-top: 28px">最近通知</h3>
+        <div
+          v-for="n in [...data.notifications]
+            .filter((n: Item) => ['ready', 'read'].includes(n.state))
+            .sort(
+              (a: Item, b: Item) => +new Date(b.created) - +new Date(a.created),
+            )
+            .slice(0, 10)"
+          :key="n.id"
+          class="list-row"
+        >
+          <div>
+            <strong
+              >{{ n.kind === "recovery" ? "已恢复：" : ""
+              }}{{ n.message }}</strong
+            ><small
+              >{{ fmt(n.created, true) }} ·
+              {{ n.state === "read" ? "已读" : "未读" }}</small
+            >
+          </div>
+          <button
+            v-if="n.state === 'ready'"
+            class="text-button"
+            :disabled="!!busy"
+            @click="
+              act('read-note', async () => {
+                await api('notifications/' + n.id, 'PUT', {});
+              })
+            "
+          >
+            标为已读
+          </button>
+        </div>
+        <p class="footnote">通知保存在本站。确认处理不会将异常标记为恢复。</p>
+      </aside>
+    </div>
+  </div>
+</template>

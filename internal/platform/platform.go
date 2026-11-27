@@ -1,0 +1,334 @@
+package platform
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/AlexxIT/go2rtc/internal/api"
+	"github.com/AlexxIT/go2rtc/internal/app"
+	"github.com/AlexxIT/go2rtc/internal/rtsp"
+	"github.com/AlexxIT/go2rtc/internal/streams"
+)
+
+//go:embed ui
+var ui embed.FS
+var instance *Server
+
+func Shutdown() {
+	if instance != nil {
+		_ = instance.Close()
+	}
+}
+
+type Credential struct {
+	AccessKey    string `yaml:"access_key"`
+	SecretKey    string `yaml:"secret_key"`
+	SessionToken string `yaml:"session_token"`
+}
+type Config struct {
+	Enabled        bool                  `yaml:"enabled"`
+	DataDir        string                `yaml:"data_dir"`
+	SegmentSeconds int                   `yaml:"segment_seconds"`
+	FFmpeg         string                `yaml:"ffmpeg"`
+	FFprobe        string                `yaml:"ffprobe"`
+	LibraryRoots   []string              `yaml:"library_roots"`
+	CacheBytes     int64                 `yaml:"cache_bytes"`
+	Credentials    map[string]Credential `yaml:"credentials"`
+}
+type Server struct {
+	cfg        Config
+	store      *Store
+	ctx        context.Context
+	cancel     context.CancelFunc
+	channels   []Channel
+	runMu      sync.Mutex
+	runs       map[string]context.CancelFunc
+	runDone    map[string]chan struct{}
+	jobsMu     sync.Mutex
+	activeJobs map[string]bool
+	healthMu   sync.Mutex
+	health     map[string]Health
+	wg         sync.WaitGroup
+	mutationMu sync.Mutex
+	alertMu    sync.Mutex
+	cacheMu    sync.Mutex
+	jobQueueMu sync.Mutex
+	controlMu  sync.RWMutex
+	unobserve  func()
+}
+
+func Init() {
+	var v struct {
+		Platform Config `yaml:"platform"`
+	}
+	app.LoadConfig(&v)
+	if !v.Platform.Enabled {
+		return
+	}
+	s, err := NewServer(v.Platform, discoverChannels())
+	logger := app.GetLogger("platform")
+	if err != nil {
+		logger.Error().Err(err).Msg("platform initialization failed")
+		return
+	}
+	api.HandleFunc("api/platform/", s.serve)
+	stored, _ := readAll[Channel](s.store, "restored_channels")
+	s.restoreChannels(stored)
+	sub, _ := fs.Sub(ui, "ui")
+	files := http.FileServer(http.FS(sub))
+	api.HandleFunc("platform/", func(w http.ResponseWriter, r *http.Request) {
+		if i := strings.LastIndex(r.URL.Path, "/platform"); i >= 0 {
+			r.URL.Path = r.URL.Path[i+len("/platform"):]
+		}
+		if r.URL.Path == "" {
+			r.URL.Path = "/"
+		}
+		files.ServeHTTP(w, r)
+	})
+	instance = s
+	s.unobserve = streams.OnProducerDial(s.observeConnection)
+	s.wg.Add(1)
+	go s.loop()
+	logger.Info().Msg("见家已启用 /platform/")
+}
+func NewServer(cfg Config, channels []Channel) (*Server, error) {
+	if cfg.DataDir == "" {
+		cfg.DataDir = "platform-data"
+	}
+	var err error
+	cfg.DataDir, err = filepath.Abs(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	if err = os.MkdirAll(cfg.DataDir, 0700); err != nil {
+		return nil, err
+	}
+	if cfg.DataDir, err = filepath.EvalSymlinks(cfg.DataDir); err != nil {
+		return nil, err
+	}
+	if cfg.SegmentSeconds < 2 {
+		cfg.SegmentSeconds = 60
+	}
+	if cfg.SegmentSeconds > 3600 {
+		return nil, errors.New("片长不能超过一小时")
+	}
+	if cfg.FFmpeg == "" {
+		cfg.FFmpeg = "ffmpeg"
+	}
+	if cfg.FFprobe == "" {
+		cfg.FFprobe = "ffprobe"
+	}
+	if cfg.CacheBytes == 0 {
+		cfg.CacheBytes = 20 << 30
+	}
+	if cfg.CacheBytes < 0 {
+		return nil, errors.New("暂存配额不能为负数")
+	}
+	if len(cfg.LibraryRoots) == 0 {
+		cfg.LibraryRoots = []string{filepath.Join(cfg.DataDir, "libraries")}
+	}
+	st, err := openStore(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{cfg: cfg, store: st, ctx: ctx, cancel: cancel, channels: channels, runs: map[string]context.CancelFunc{}, runDone: map[string]chan struct{}{}, activeJobs: map[string]bool{}, health: map[string]Health{}}
+	libs, err := readAll[Library](st, "libraries")
+	if err != nil {
+		st.db.Close()
+		cancel()
+		return nil, err
+	}
+	if len(libs) == 0 {
+		dir := filepath.Join(cfg.LibraryRoots[0], "daily")
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			st.db.Close()
+			cancel()
+			return nil, err
+		}
+		l := Library{ID: "local", Name: "日常录像库", Type: "local", Path: dir, Writable: true, RetentionDays: 14, QuotaBytes: 100 << 30}
+		if err = s.validateLibrary(&l); err != nil {
+			st.db.Close()
+			cancel()
+			return nil, err
+		}
+		_ = st.put("libraries", l.ID, l)
+		_ = st.put("settings", "main", Settings{ID: "main", DefaultLibrary: l.ID, Timezone: "Asia/Shanghai", RecoveryNotifications: true})
+	}
+	// Interrupted jobs are explicitly retryable. Never replay old restores automatically.
+	jobs, _ := readAll[Job](st, "jobs")
+	for _, j := range jobs {
+		if j.State == "running" {
+			j.State = "interrupted"
+			j.Error = "服务重启，等待手动重试"
+			_ = st.put("jobs", j.ID, j)
+		}
+	}
+	for _, c := range channels {
+		var h Health
+		_ = st.get("health", c.ID, &h)
+		h.ID = c.ID
+		h.State = "unknown"
+		h.Reason = "待检测"
+		s.health[c.ID] = h
+		_ = st.put("channels", c.ID, c)
+	}
+	return s, nil
+}
+func (s *Server) Close() error {
+	s.cancel()
+	if s.unobserve != nil {
+		s.unobserve()
+	}
+	s.runMu.Lock()
+	for _, cancel := range s.runs {
+		cancel()
+	}
+	s.runMu.Unlock()
+	s.wg.Wait()
+	return s.store.db.Close()
+}
+func discoverChannels() []Channel {
+	grouped := map[string]Channel{}
+	sources := streams.GetAllSources()
+	names := make([]string, 0, len(sources))
+	for n := range sources {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, source := range sources[name] {
+			u, err := url.Parse(source)
+			if err != nil || u.Scheme != "xiaomi" {
+				continue
+			}
+			q := u.Query()
+			account := ""
+			if u.User != nil {
+				account = u.User.Username()
+			}
+			dev := stable(account + ":" + q.Get("did"))
+			lens := 1
+			if q.Get("channel") != "" && q.Get("channel") != "0" {
+				lens = 2
+			}
+			id := dev + "-" + string(rune('0'+lens))
+			c, exists := grouped[id]
+			if !exists {
+				c = Channel{ID: id, DeviceID: dev, Name: name, Model: q.Get("model"), Lens: lens}
+			}
+			c.Alternatives = append(c.Alternatives, name)
+			if c.Routes == nil {
+				c.Routes = map[string]string{}
+			}
+			transport := q.Get("transport")
+			if transport == "" {
+				transport = "lan"
+			}
+			c.Routes[name] = transport
+			region := "cn"
+			if u.User != nil {
+				if v, ok := u.User.Password(); ok {
+					region = v
+				}
+			}
+			spec := SourceConfig{Name: name, AccountRef: account, Region: region, Host: u.Host, DID: q.Get("did"), Model: q.Get("model"), Transport: q.Get("transport"), Channel: q.Get("channel"), Quality: q.Get("quality")}
+			if validSource(spec) {
+				c.Sources = append(c.Sources, spec)
+			}
+			if c.Stream == "" || q.Get("transport") != "relay" {
+				c.Stream = name
+				c.Transport = q.Get("transport")
+				if c.Transport == "" {
+					c.Transport = "lan"
+				}
+				c.Name = name
+			}
+			grouped[id] = c
+		}
+	}
+	out := make([]Channel, 0, len(grouped))
+	for _, c := range grouped {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+func (s *Server) channel(id string) (Channel, bool) {
+	for _, c := range s.channels {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return Channel{}, false
+}
+func (s *Server) library(id string) (Library, error) {
+	var l Library
+	err := s.store.get("libraries", id, &l)
+	return l, err
+}
+func (s *Server) settings() Settings {
+	var v Settings
+	if s.store.get("settings", "main", &v) != nil {
+		v = Settings{ID: "main", DefaultLibrary: "local", Timezone: "Asia/Shanghai"}
+	}
+	return v
+}
+func (s *Server) rtspURL(stream string) string {
+	return "rtsp://127.0.0.1:" + rtsp.Port + "/" + url.PathEscape(stream)
+}
+func jsonResponse(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(v)
+}
+func bad(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+func body(r *http.Request, v any) error {
+	defer r.Body.Close()
+	d := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	d.DisallowUnknownFields()
+	if e := d.Decode(v); e != nil {
+		return e
+	}
+	var extra any
+	if e := d.Decode(&extra); e != io.EOF {
+		return errors.New("请求只能包含一个 JSON 对象")
+	}
+	return nil
+}
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasSuffix(r.URL.Path, "/recovery/apply") {
+		s.controlMu.RLock()
+		defer s.controlMu.RUnlock()
+	}
+	// Existing go2rtc authentication applies. Reject cross-site mutations even on loopback.
+	if r.Method != "GET" && r.Method != "HEAD" {
+		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			bad(w, 403, "拒绝跨站请求")
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" {
+			u, e := url.Parse(origin)
+			if e != nil || u.Host != r.Host {
+				bad(w, 403, "请求来源不匹配")
+				return
+			}
+		}
+	}
+	s.route(w, r)
+}
