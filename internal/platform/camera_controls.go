@@ -23,10 +23,10 @@ func (xiaomiCameraBackend) Controller(c Channel) bridge.PanTiltController {
 	return bridge.ConnectedPanTilt(c.Alternatives)
 }
 func (xiaomiCameraBackend) Presets(ctx context.Context, c SourceConfig) ([]bridge.CameraPreset, error) {
-	return bridge.C700Presets(ctx, c.AccountRef, c.Region, c.DID)
+	return bridge.CameraPresets(ctx, c.Model, c.AccountRef, c.Region, c.DID)
 }
 func (xiaomiCameraBackend) Recall(ctx context.Context, c SourceConfig, id int) error {
-	return bridge.C700RecallPreset(ctx, c.AccountRef, c.Region, c.DID, id)
+	return bridge.CameraRecallPreset(ctx, c.Model, c.AccountRef, c.Region, c.DID, id)
 }
 
 type cameraControlState struct {
@@ -41,10 +41,20 @@ func (s *Server) cameraControlAPI(w http.ResponseWriter, r *http.Request, id, re
 		bad(w, 404, "摄像头不存在")
 		return
 	}
-	supported := c.Model == miss.ModelC700 && c.Lens == 1
+	capabilities := miss.ControlsForModel(c.Model)
+	supported := capabilities.PanTilt && (c.Lens == 1 || capabilities.SharedPanTilt && c.Lens == 2)
+	// Both CW501D views operate the same physical motor. Reuse a connected
+	// approved sibling lens rather than opening another camera session.
+	if capabilities.SharedPanTilt {
+		for _, sibling := range s.channels {
+			if sibling.ID != c.ID && sibling.DeviceID == c.DeviceID && sibling.Model == c.Model {
+				c.Alternatives = append(append([]string(nil), c.Alternatives...), sibling.Alternatives...)
+			}
+		}
+	}
 	if resource == "controls" && (r.Method == "GET" || r.Method == "HEAD") {
 		ready := supported && s.cameraBackend.Controller(c) != nil
-		jsonResponse(w, map[string]any{"supported": supported, "pan_tilt": supported, "presets": supported, "ready": ready, "max_duration_ms": 1000})
+		jsonResponse(w, map[string]any{"supported": supported, "pan_tilt": supported, "presets": supported && capabilities.PresetService != 0, "shared_pan_tilt": capabilities.SharedPanTilt, "ready": ready, "max_duration_ms": 1000})
 		return
 	}
 	if !supported {
@@ -53,7 +63,7 @@ func (s *Server) cameraControlAPI(w http.ResponseWriter, r *http.Request, id, re
 	}
 	var source SourceConfig
 	for _, candidate := range c.Sources {
-		if candidate.Model == miss.ModelC700 {
+		if candidate.Model == c.Model {
 			source = candidate
 			break
 		}
@@ -63,6 +73,10 @@ func (s *Server) cameraControlAPI(w http.ResponseWriter, r *http.Request, id, re
 	stopShutdown := context.AfterFunc(s.ctx, cancel)
 	defer stopShutdown()
 	if resource == "presets" && r.Method == "GET" {
+		if capabilities.PresetService == 0 {
+			bad(w, 501, "此型号未提供常看位置接口，可使用方向键控制")
+			return
+		}
 		if source.AccountRef == "" || source.DID == "" {
 			bad(w, 409, "摄像头账号信息不可用")
 			return
@@ -105,6 +119,10 @@ func (s *Server) cameraControlAPI(w http.ResponseWriter, r *http.Request, id, re
 		bad(w, 400, "常看位置编号无效")
 		return
 	}
+	if input.Operation == "preset" && capabilities.PresetService == 0 {
+		bad(w, 501, "此型号未提供常看位置接口，可使用方向键控制")
+		return
+	}
 	s.cameraLifecycleMu.Lock()
 	if s.cameraClosed || s.ctx.Err() != nil {
 		s.cameraLifecycleMu.Unlock()
@@ -133,7 +151,7 @@ func (s *Server) cameraControlAPI(w http.ResponseWriter, r *http.Request, id, re
 		return
 	}
 	if controller == nil {
-		bad(w, 503, "请先打开 C700 的局域网实时画面，连接建立后再控制")
+		bad(w, 503, "请先打开摄像头实时画面，局域网或中继连接就绪后再控制")
 		return
 	}
 	select {
@@ -171,7 +189,9 @@ func (s *Server) cameraControlAPI(w http.ResponseWriter, r *http.Request, id, re
 }
 
 func runCameraMove(ctx context.Context, controller bridge.PanTiltController, operation int, duration time.Duration, allowed func() bool) (err error) {
-	ctx, cancel := context.WithTimeout(ctx, duration+100*time.Millisecond)
+	// A relay round trip can exceed a motor step. Bound acknowledgement waits
+	// separately so a delivered step is not reported as failed after 100 ms.
+	ctx, cancel := context.WithTimeout(ctx, duration+2*time.Second)
 	defer cancel()
 	defer func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)

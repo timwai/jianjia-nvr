@@ -92,13 +92,26 @@ func TestC700MotorCommandsAreEncryptedAndSerialized(t *testing.T) {
 	if len(conn.operations) != 25 {
 		t.Fatal("invalid or canceled command sent")
 	}
-	client.model = "chuangmi.camera.069a01"
+	client.model = "unknown.camera"
 	if client.SetDirection(1) == nil {
 		t.Fatal("unverified model enabled")
 	}
-	client.model = ModelC700
-	conn.protocol = "cs2+relay"
-	if client.SetDirection(1) == nil {
-		t.Fatal("unverified relay transport enabled")
+	for _, model := range []string{ModelC700, ModelCloudTai, ModelCW501D, ModelIPC019} {
+		client.model = model
+		for _, protocol := range []string{"cs2+udp", "cs2+tcp", "cs2+relay"} {
+			conn.protocol = protocol
+			for op := 0; op <= 4; op++ {
+				if err := client.SetDirection(op); err != nil {
+					t.Fatal(model, protocol, op, err)
+				}
+				if conn.operations[len(conn.operations)-1] != op {
+					t.Fatal("wrong operation", model, protocol)
+				}
+			}
+		}
+		conn.protocol = "tutk"
+		if client.SetDirection(1) == nil {
+			t.Fatal("unsupported transport enabled", model)
+		}
 	}
 }

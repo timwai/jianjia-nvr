@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -120,7 +121,7 @@ func TestCameraControlsAdminAndModelBoundaries(t *testing.T) {
 	if w.Code != 401 {
 		t.Fatal("anonymous control allowed", w.Code)
 	}
-	s.channels[0].Model = "isa.camera.cw501d"
+	s.channels[0].Model = "unknown.camera"
 	w, _ = identityRequest(t, s, admin, "POST", "channels/cam-1/controls", map[string]any{"operation": "left"})
 	if w.Code != 501 {
 		t.Fatal("unverified model controlled", w.Code)
@@ -285,5 +286,138 @@ func TestCameraPresetsAndErrorsAreSanitized(t *testing.T) {
 	s.cameraControlAPI(w, r, "cam-1", "controls")
 	if w.Code != 401 {
 		t.Fatal("revoked session moved camera", w.Code)
+	}
+}
+
+func TestCameraControlsAllConfiguredModels(t *testing.T) {
+	for _, model := range []string{miss.ModelC700, miss.ModelCloudTai, miss.ModelCW501D, miss.ModelIPC019} {
+		t.Run(model, func(t *testing.T) {
+			s, b, admin := setupCameraControl(t)
+			s.channels[0].Model = model
+			s.channels[0].Sources[0].Model = model
+			caps := miss.ControlsForModel(model)
+			for _, lens := range []int{1, 2} {
+				s.channels[0].Lens = lens
+				w, _ := identityRequest(t, s, admin, "GET", "channels/cam-1/controls", nil)
+				var response struct {
+					Supported, Ready, Presets bool
+					Shared                    bool `json:"shared_pan_tilt"`
+				}
+				if json.Unmarshal(w.Body.Bytes(), &response) != nil {
+					t.Fatal(w.Body.String())
+				}
+				supported := lens == 1 || caps.SharedPanTilt
+				if w.Code != 200 || response.Supported != supported || response.Ready != supported || response.Presets != (supported && caps.PresetService != 0) || response.Shared != caps.SharedPanTilt {
+					t.Fatal(model, lens, w.Body.String())
+				}
+				w, _ = identityRequest(t, s, admin, "POST", "channels/cam-1/controls", map[string]any{"operation": "left", "duration_ms": 1})
+				expected := 200
+				if !supported {
+					expected = 501
+				}
+				if w.Code != expected {
+					t.Fatal(model, lens, w.Code, w.Body.String())
+				}
+			}
+			s.channels[0].Lens = 1
+			before := b.reads
+			w, _ := identityRequest(t, s, admin, "GET", "channels/cam-1/presets", nil)
+			if caps.PresetService == 0 {
+				if w.Code != 501 || b.reads != before {
+					t.Fatal("unsupported preset reached cloud", w.Code)
+				}
+				w, _ = identityRequest(t, s, admin, "POST", "channels/cam-1/controls", map[string]any{"operation": "preset", "preset_id": 0})
+				if w.Code != 501 || b.recalls != 0 {
+					t.Fatal("unsupported recall reached cloud", w.Code)
+				}
+			} else if w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+		})
+	}
+}
+
+func TestDualLensControlsShareDeviceGate(t *testing.T) {
+	s, b, admin := setupCameraControl(t)
+	s.channels[0].Model = miss.ModelCW501D
+	sibling := s.channels[0]
+	sibling.ID = "cam-2"
+	sibling.Lens = 2
+	s.channels = append(s.channels, sibling)
+	b.motor.block = make(chan struct{})
+	b.motor.entered = make(chan struct{})
+	done := make(chan int, 1)
+	go func() {
+		w, _ := identityRequest(t, s, admin, "POST", "channels/cam-1/controls", map[string]any{"operation": "left"})
+		done <- w.Code
+	}()
+	select {
+	case <-b.motor.entered:
+	case <-time.After(time.Second):
+		t.Fatal("movement did not start")
+	}
+	w, _ := identityRequest(t, s, admin, "POST", "channels/cam-2/controls", map[string]any{"operation": "right"})
+	if w.Code != 409 {
+		t.Fatal("sibling lens queued a second movement", w.Code)
+	}
+	w, _ = identityRequest(t, s, admin, "POST", "channels/cam-2/controls", map[string]any{"operation": "stop"})
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("sibling stop failed to cancel")
+	}
+	if b.motor.last() != 0 {
+		t.Fatal("dual lens motor did not stop")
+	}
+}
+
+type sourceBoundCameraBackend struct {
+	fakeCameraBackend
+	active   string
+	observed []string
+}
+
+func (b *sourceBoundCameraBackend) Controller(c Channel) bridge.PanTiltController {
+	b.observed = append([]string(nil), c.Alternatives...)
+	for _, name := range c.Alternatives {
+		if name == b.active {
+			return b.motor
+		}
+	}
+	return nil
+}
+func TestDualLensReusesOnlyApprovedSiblingSources(t *testing.T) {
+	s, _, admin := setupCameraControl(t)
+	s.channels[0].Model = miss.ModelCW501D
+	s.channels[0].DeviceID = "device-a"
+	s.channels[0].Alternatives = []string{"lens-1"}
+	sibling := s.channels[0]
+	sibling.ID = "cam-2"
+	sibling.Lens = 2
+	sibling.Alternatives = []string{"lens-2"}
+	unrelated := sibling
+	unrelated.ID = "cam-3"
+	unrelated.DeviceID = "device-b"
+	unrelated.Alternatives = []string{"other-device"}
+	s.channels = append(s.channels, sibling, unrelated)
+	b := &sourceBoundCameraBackend{fakeCameraBackend: fakeCameraBackend{motor: &fakeCameraMotor{}}, active: "lens-2"}
+	s.cameraBackend = b
+	w, _ := identityRequest(t, s, admin, "GET", "channels/cam-1/controls", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"ready":true`) {
+		t.Fatal("connected sibling was not reused", w.Body.String())
+	}
+	if len(b.observed) != 2 || b.observed[0] != "lens-1" || b.observed[1] != "lens-2" {
+		t.Fatal("unapproved source used", b.observed)
+	}
+	b.active = "other-device"
+	w, _ = identityRequest(t, s, admin, "POST", "channels/cam-1/controls", map[string]any{"operation": "left"})
+	if w.Code != 503 || b.motor.last() != -1 {
+		t.Fatal("control crossed device boundary", w.Code)
+	}
+	if len(s.channels[0].Alternatives) != 1 {
+		t.Fatal("control lookup mutated channel sources")
 	}
 }

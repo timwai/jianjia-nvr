@@ -7,11 +7,44 @@ import (
 	"fmt"
 )
 
-const ModelC700 = "chuangmi.camera.81ac1"
+const (
+	ModelC700     = "chuangmi.camera.81ac1"
+	ModelCloudTai = "chuangmi.camera.069a01"
+	ModelCW501D   = "isa.camera.cw501d"
+	ModelIPC019   = "chuangmi.camera.ipc019"
+)
 
-// Only the C700 LAN motor mapping has been selected for initial validation.
+// CameraControls describes device-level commands, independent of the video lens.
+// PresetService is zero when the model has no MIoT favourite-area service.
+type CameraControls struct {
+	PanTilt       bool
+	PresetService int
+	SharedPanTilt bool
+}
+
+func ControlsForModel(model string) CameraControls {
+	switch model {
+	case ModelC700:
+		return CameraControls{PanTilt: true, PresetService: 10}
+	case ModelCloudTai, ModelIPC019:
+		return CameraControls{PanTilt: true}
+	case ModelCW501D:
+		return CameraControls{PanTilt: true, PresetService: 9, SharedPanTilt: true}
+	default:
+		return CameraControls{}
+	}
+}
+
 func (c *Client) SupportsPanTilt() bool {
-	return c.model == ModelC700 && (c.Conn.Protocol() == "cs2+udp" || c.Conn.Protocol() == "cs2+tcp")
+	if !ControlsForModel(c.model).PanTilt {
+		return false
+	}
+	switch c.Conn.Protocol() {
+	case "cs2+udp", "cs2+tcp", "cs2+relay":
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *Client) SetDirection(operation int) error {
