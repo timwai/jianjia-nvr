@@ -287,7 +287,7 @@ onBeforeUnmount(() => {
               ? 'green'
               : a.state === 'unavailable'
                 ? 'red'
-                : 'neutral',
+                : 'amber',
           ]"
           >{{
             a.state === "ready"

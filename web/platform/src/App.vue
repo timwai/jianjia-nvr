@@ -212,6 +212,27 @@ const names: Item = {
   recovery: "恢复",
 };
 const label = (s: string) => names[s] || s;
+const badgeTone = (s?: string) => {
+  if (
+    ["recording", "receiving", "ready", "completed", "passed", "recovered"].includes(
+      s || "",
+    )
+  )
+    return "green";
+  if (
+    ["stalled", "auth_required", "needs_relink", "interrupted", "notice", "running"].includes(
+      s || "",
+    )
+  )
+    return "amber";
+  if (
+    ["unavailable", "storage_unavailable", "failed", "problem", "active"].includes(
+      s || "",
+    )
+  )
+    return "red";
+  return "neutral";
+};
 const activeAlerts = computed(() =>
   data.value.alerts.filter((a: Item) => a.state === "active"),
 );
@@ -245,6 +266,15 @@ const exportJobs = computed(() =>
         (!selectedChannel.value || j.channel_id === selectedChannel.value),
     )
     .slice(0, 6),
+);
+const activeWatching = computed(() => {
+  const ids = new Set(data.value.channels.map((c: Item) => c.id));
+  return watching.value.filter((id) => ids.has(id));
+});
+const allWatching = computed(
+  () =>
+    data.value.channels.length > 0 &&
+    data.value.channels.every((c: Item) => watching.value.includes(c.id)),
 );
 const deviceCount = computed(
   () => new Set(data.value.channels.map((c: Item) => c.device_id)).size,
@@ -309,6 +339,10 @@ async function refresh() {
     if (disposed) return;
     data.value = v;
     connected.value = true;
+    const channelIDs = new Set(v.channels.map((c: Item) => c.id));
+    if (watching.value.some((id) => !channelIDs.has(id))) {
+      watching.value = watching.value.filter((id) => channelIDs.has(id));
+    }
     if (!settingsLoaded) {
       Object.assign(settings, v.settings);
       settingsLoaded = true;
@@ -847,13 +881,13 @@ onBeforeUnmount(() => {
             class="primary"
             @click="newLibrary()"
           >
-            ＋ 添加录像库</button
+            <Icon name="plus" />添加录像库</button
           ><button
             v-if="page === 'backups'"
             class="primary"
             @click="newBackup()"
           >
-            ＋ 新建备份策略</button
+            <Icon name="plus" />新建备份策略</button
           ><button v-if="page === 'overview'" @click="go('live')">
             查看实时画面
           </button>
@@ -913,7 +947,15 @@ onBeforeUnmount(() => {
               管理录像策略
             </button>
           </div>
-          <section class="camera-grid">
+          <div v-if="!data.channels.length" class="empty panel" style="margin-bottom: 28px">
+            <span class="large-clock"><Icon name="live" /></span>
+            还没有已导入的摄像头
+            <p>授权小米账号后，选择需要接入的摄像头即可开始观看与录像。</p>
+            <button v-if="isAdmin" class="primary" @click="go('accounts')">
+              前往账号管理导入
+            </button>
+          </div>
+          <section v-else class="camera-grid">
             <article
               class="camera-card panel"
               v-for="c in data.channels"
@@ -935,13 +977,9 @@ onBeforeUnmount(() => {
                     connection(c) === "lan" ? "局域网直连" : "中继连接"
                   }}</span>
                 </div>
-                <span
-                  :class="[
-                    'badge',
-                    health(c.id).state === 'recording' ? 'green' : 'neutral',
-                  ]"
-                  >{{ label(health(c.id).state) }}</span
-                >
+                <span :class="['badge', badgeTone(health(c.id).state)]">{{
+                  label(health(c.id).state)
+                }}</span>
               </div>
               <div class="camera-bottom">
                 <span>{{
@@ -977,17 +1015,9 @@ onBeforeUnmount(() => {
                   <strong>{{ jobNames[j.kind] }}</strong
                   ><small>{{ fmt(j.created, true) }}</small>
                 </div>
-                <span
-                  :class="[
-                    'badge',
-                    j.state === 'completed'
-                      ? 'green'
-                      : j.state === 'failed'
-                        ? 'red'
-                        : 'neutral',
-                  ]"
-                  >{{ label(j.state) }}</span
-                >
+                <span :class="['badge', badgeTone(j.state)]">{{
+                  label(j.state)
+                }}</span>
               </div>
             </section>
             <section class="panel padded">
@@ -998,10 +1028,14 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <div v-if="!activeAlerts.length" class="empty compact">
-                <span class="check-circle">✓</span>目前没有未恢复的异常
+                <span class="check-circle"><Icon name="check" /></span>目前没有未恢复的异常
               </div>
-              <div v-for="a in activeAlerts.slice(0, 3)" class="alert-row">
-                <span class="warning-mark">!</span>
+              <div
+                v-for="a in activeAlerts.slice(0, 3)"
+                :key="a.id"
+                class="alert-row"
+              >
+                <span class="warning-mark"><Icon name="alertTriangle" /></span>
                 <div>
                   <strong>{{ a.message }}</strong
                   ><small
@@ -1014,31 +1048,58 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="page === 'live'">
-          <div class="filter-bar">
-            <span>{{ watching.length }} 个画面已打开</span
-            ><button v-if="watching.length" @click="watching = []">
-              关闭全部画面</button
-            ><span class="muted push">画面默认静音，可在播放器中开启声音</span>
-          </div>
-          <div class="live-toolbar">
-            <div class="layout-switch" role="group" aria-label="画面布局">
-              <button
-                v-for="layout in [
-                  ['grid1', '单画面'],
-                  ['grid2', '双列'],
-                  ['grid3', '三列'],
-                ]"
-                :class="{ selected: liveLayout === layout[0] }"
-                @click="liveLayout = layout[0]"
+          <div class="live-toolbar panel">
+            <div class="live-toolbar-left">
+              <div class="layout-switch" role="group" aria-label="画面布局">
+                <button
+                  v-for="layout in [
+                    ['grid1', '单画面'],
+                    ['grid2', '双列'],
+                    ['grid3', '三列'],
+                  ]"
+                  :key="layout[0]"
+                  :class="{ selected: liveLayout === layout[0] }"
+                  @click="liveLayout = layout[0]"
+                >
+                  {{ layout[1] }}
+                </button>
+              </div>
+              <span class="muted"
+                >已打开 {{ activeWatching.length }} / {{ data.channels.length }} ·
+                默认静音</span
               >
-                {{ layout[1] }}
+            </div>
+            <div class="live-toolbar-actions">
+              <button
+                v-if="activeWatching.length"
+                @click="watching = []"
+              >
+                关闭全部
+              </button>
+              <button
+                class="primary"
+                :disabled="!data.channels.length || allWatching"
+                @click="watching = data.channels.map((c: Item) => c.id)"
+              >
+                <Icon name="play" />打开全部画面
               </button>
             </div>
-            <button @click="watching = data.channels.map((c: Item) => c.id)">
-              <Icon name="play" />打开全部画面
+          </div>
+          <div v-if="!data.channels.length" class="empty panel">
+            <span class="large-clock"><Icon name="live" /></span>
+            还没有可观看的摄像头
+            <p>
+              {{
+                isAdmin
+                  ? "先在账号管理中授权小米账号并导入摄像头。"
+                  : "请联系管理员接入并分配摄像头通道。"
+              }}
+            </p>
+            <button v-if="isAdmin" class="primary" @click="go('accounts')">
+              前往账号管理
             </button>
           </div>
-          <section :class="['live-grid', liveLayout]">
+          <section v-else :class="['live-grid', liveLayout]">
             <article
               class="panel live-card"
               v-for="c in data.channels"
@@ -1049,8 +1110,13 @@ onBeforeUnmount(() => {
                   <h2>{{ c.name }}</h2>
                   <span class="muted">{{ c.model }} · 镜头 {{ c.lens }}</span>
                 </div>
-                <button @click="toggleWatch(c.id)">
-                  {{ watching.includes(c.id) ? "关闭画面" : "打开画面" }}
+                <button
+                  :class="{ 'soft-primary': !watching.includes(c.id) }"
+                  @click="toggleWatch(c.id)"
+                >
+                  <Icon v-if="!watching.includes(c.id)" name="play" />{{
+                    watching.includes(c.id) ? "关闭画面" : "打开画面"
+                  }}
                 </button>
               </div>
               <div class="live-screen">
@@ -1077,59 +1143,66 @@ onBeforeUnmount(() => {
                 <span
                   >{{ connection(c) === "lan" ? "局域网" : "中继" }} ·
                   {{ label(health(c.id).state) }}</span
-                ><button
-                  class="text-button"
-                  @click="watchDevice(c.device_id)"
-                  v-if="
-                    data.channels.filter(
-                      (v: Item) => v.device_id === c.device_id,
-                    ).length > 1
-                  "
                 >
-                  同时打开双镜头</button
-                ><button
-                  v-if="user.role !== 'viewer'"
-                  class="text-button"
-                  @click="
-                    selectedChannel = c.id;
-                    go('recordings');
-                  "
-                >
-                  录像回放
-                </button>
+                <div class="live-footer-actions">
+                  <button
+                    class="text-button"
+                    @click="watchDevice(c.device_id)"
+                    v-if="
+                      data.channels.filter(
+                        (v: Item) => v.device_id === c.device_id,
+                      ).length > 1
+                    "
+                  >
+                    同时打开双镜头</button
+                  ><button
+                    v-if="user.role !== 'viewer'"
+                    class="text-button"
+                    @click="
+                      selectedChannel = c.id;
+                      go('recordings');
+                    "
+                  >
+                    录像回放
+                  </button>
+                </div>
               </div>
             </article>
           </section>
         </template>
 
         <template v-else-if="page === 'recordings'">
-          <div class="filter-bar">
-            <label
-              >摄像头<select v-model="selectedChannel">
-                <option value="">全部摄像头</option>
-                <option v-for="c in data.channels" :value="c.id">
-                  {{ c.name }}
-                </option>
-              </select></label
-            ><label>日期<input type="date" v-model="selectedDay" /></label
-            ><label
-              >录像库<select v-model="selectedLibrary">
-                <option value="">合并全部录像库</option>
-                <option v-for="l in data.libraries" :value="l.id">
-                  {{ l.name }}
-                </option>
-              </select></label
-            ><button class="push" @click="loadSegments()">刷新索引</button>
-          </div>
-          <div class="filter-bar">
-            <label
-              >定位时间<input
-                type="datetime-local"
-                step="0.001"
-                v-model="locateTime" /></label
-            ><button :disabled="!locateTime || !!busy" @click="locate()">
-              定位并播放
-            </button>
+          <div class="panel filter-panel">
+            <div class="filter-bar">
+              <label
+                >摄像头<select v-model="selectedChannel">
+                  <option value="">全部摄像头</option>
+                  <option v-for="c in data.channels" :value="c.id">
+                    {{ c.name }}
+                  </option>
+                </select></label
+              ><label>日期<input type="date" v-model="selectedDay" /></label
+              ><label
+                >录像库<select v-model="selectedLibrary">
+                  <option value="">合并全部录像库</option>
+                  <option v-for="l in data.libraries" :value="l.id">
+                    {{ l.name }}
+                  </option>
+                </select></label
+              ><button class="push" @click="loadSegments()">
+                <Icon name="refresh" />刷新索引
+              </button>
+            </div>
+            <div class="filter-bar filter-locate">
+              <label
+                >定位时间<input
+                  type="datetime-local"
+                  step="0.001"
+                  v-model="locateTime" /></label
+              ><button :disabled="!locateTime || !!busy" @click="locate()">
+                定位并播放
+              </button>
+            </div>
           </div>
           <section class="panel replay-panel">
             <div class="replay-screen">
@@ -1147,29 +1220,37 @@ onBeforeUnmount(() => {
                 @ended="adjacentSegment(1, true)"
               ></video>
               <div v-else class="replay-placeholder">
-                <span class="large-clock">◷</span
+                <span class="large-clock"><Icon name="recordings" /></span
                 ><strong>{{ replayStatus || "选择时间轴上的录像" }}</strong>
                 <p>支持原画时直接播放，仅在浏览器需要时转换格式。</p>
-                <button
-                  v-if="activeSegment && !replayPending"
-                  @click="
-                    playSegment(
-                      activeSegment,
-                      replayOffset + requestedSeek,
-                      replayMode,
-                    )
+                <div
+                  v-if="
+                    activeSegment &&
+                    (!replayPending || replayMode === 'native')
                   "
+                  class="replay-actions"
                 >
-                  重试播放
-                </button>
-                <button
-                  v-if="activeSegment && replayMode === 'native'"
-                  @click="
-                    playSegment(activeSegment, requestedSeek, 'compatible')
-                  "
-                >
-                  切换兼容播放
-                </button>
+                  <button
+                    v-if="activeSegment && !replayPending"
+                    @click="
+                      playSegment(
+                        activeSegment,
+                        replayOffset + requestedSeek,
+                        replayMode,
+                      )
+                    "
+                  >
+                    重试播放
+                  </button>
+                  <button
+                    v-if="activeSegment && replayMode === 'native'"
+                    @click="
+                      playSegment(activeSegment, requestedSeek, 'compatible')
+                    "
+                  >
+                    切换兼容播放
+                  </button>
+                </div>
               </div>
             </div>
             <div class="replay-caption">
@@ -1250,52 +1331,60 @@ onBeforeUnmount(() => {
           </div>
           <section class="panel padded export-bar">
             <div>
-              <h2>导出一段录像</h2>
+              <h2>导出与标记</h2>
               <p class="muted">
                 按实际时间裁切为
                 MP4；有缺口的范围需分开导出。标记不会延长录像保留期。
               </p>
             </div>
-            <label
-              >从<input
-                type="datetime-local"
-                step="0.001"
-                v-model="rangeStart" /></label
-            ><label
-              >至<input
-                type="datetime-local"
-                step="0.001"
-                v-model="rangeEnd" /></label
-            ><button
-              class="primary"
-              :disabled="!selectedChannel || !rangeStart || !rangeEnd || !!busy"
-              @click="
-                submitJob('export', {
-                  channel_id: selectedChannel,
-                  start: new Date(rangeStart).toISOString(),
-                  end: new Date(rangeEnd).toISOString(),
-                })
-              "
-            >
-              生成导出文件
-            </button>
-            <label
-              >标记名称<input
-                v-model="bookmarkTitle"
-                maxlength="200"
-                placeholder="例如：门口来访" /></label
-            ><button
-              :disabled="
-                !bookmarkTitle.trim() ||
-                !selectedChannel ||
-                !rangeStart ||
-                !rangeEnd ||
-                !!busy
-              "
-              @click="saveBookmark()"
-            >
-              标记此时段
-            </button>
+            <div class="export-groups">
+              <div class="export-group">
+                <label
+                  >从<input
+                    type="datetime-local"
+                    step="0.001"
+                    v-model="rangeStart" /></label
+                ><label
+                  >至<input
+                    type="datetime-local"
+                    step="0.001"
+                    v-model="rangeEnd" /></label
+                ><button
+                  class="primary"
+                  :disabled="
+                    !selectedChannel || !rangeStart || !rangeEnd || !!busy
+                  "
+                  @click="
+                    submitJob('export', {
+                      channel_id: selectedChannel,
+                      start: new Date(rangeStart).toISOString(),
+                      end: new Date(rangeEnd).toISOString(),
+                    })
+                  "
+                >
+                  <Icon name="download" />生成导出文件
+                </button>
+              </div>
+              <div class="export-group">
+                <label
+                  >标记名称<input
+                    v-model="bookmarkTitle"
+                    maxlength="200"
+                    placeholder="例如：门口来访" /></label
+                ><button
+                  :disabled="
+                    !bookmarkTitle.trim() ||
+                    !selectedChannel ||
+                    !rangeStart ||
+                    !rangeEnd ||
+                    !!busy
+                  "
+                  @click="saveBookmark()"
+                >
+                  <Icon name="bookmark" />标记此时段
+                </button>
+              </div>
+            </div>
           </section>
           <section v-if="exportJobs.length" class="panel padded export-results">
             <div class="section-heading">
@@ -1327,7 +1416,9 @@ onBeforeUnmount(() => {
             class="panel padded"
             style="margin-bottom: 24px"
           >
-            <h2>已标记的时段</h2>
+            <div class="section-heading">
+              <h2>已标记的时段</h2>
+            </div>
             <div
               v-for="mark in data.bookmarks.filter(
                 (m: Item) =>
@@ -1343,34 +1434,37 @@ onBeforeUnmount(() => {
                   {{ fmt(mark.start, true) }} — {{ fmt(mark.end) }}</small
                 >
               </div>
-              <button
-                @click="
-                  selectedDay = localDate(mark.start).slice(0, 10);
-                  selectedChannel = mark.channel_id;
-                  rangeStart = localDate(mark.start);
-                  rangeEnd = localDate(mark.end);
-                  locateTime = localDate(mark.start);
-                  loadSegments();
-                "
-              >
-                定位时段</button
-              ><button
-                class="text-button"
-                :disabled="!!busy"
-                @click="
-                  act('delete-mark', async () => {
-                    await api('bookmarks/' + mark.id, 'DELETE');
-                  })
-                "
-              >
-                移除标记
-              </button>
+              <div class="row-actions">
+                <button
+                  @click="
+                    selectedDay = localDate(mark.start).slice(0, 10);
+                    selectedChannel = mark.channel_id;
+                    rangeStart = localDate(mark.start);
+                    rangeEnd = localDate(mark.end);
+                    locateTime = localDate(mark.start);
+                    loadSegments();
+                  "
+                >
+                  定位时段</button
+                ><button
+                  class="text-button"
+                  :disabled="!!busy"
+                  @click="
+                    act('delete-mark', async () => {
+                      await api('bookmarks/' + mark.id, 'DELETE');
+                    })
+                  "
+                >
+                  移除标记
+                </button>
+              </div>
             </div>
           </section>
           <section class="panel">
             <div class="section-heading padded">
               <h2>
-                已完成的分片 <small>{{ segments.length }}</small>
+                已完成的分片
+                <span class="badge neutral">{{ segments.length }}</span>
               </h2>
               <span class="muted">副本合并显示</span>
             </div>
@@ -1390,7 +1484,7 @@ onBeforeUnmount(() => {
                 @click="playSegment(s)"
                 :aria-label="'播放 ' + fmt(s.start)"
               >
-                ▷
+                <Icon name="play" />
               </button>
               <div>
                 <strong>{{ fmt(s.start) }} — {{ fmt(s.end) }}</strong
@@ -1419,7 +1513,7 @@ onBeforeUnmount(() => {
 
         <template v-else-if="page === 'libraries'">
           <div class="info-strip">
-            <span class="check-circle">✓</span>
+            <span class="check-circle"><Icon name="check" /></span>
             <div>
               <strong>同一时间轴，不同存储位置</strong>
               <p>
@@ -1522,7 +1616,8 @@ onBeforeUnmount(() => {
               </div>
             </article>
             <button class="add-library" @click="newLibrary()">
-              <span>＋</span><strong>添加一个录像库</strong
+              <span class="add-library-icon"><Icon name="plus" /></span
+              ><strong>添加一个录像库</strong
               ><small>本地 · 挂载目录 · 外置 · S3</small>
             </button>
           </section>
@@ -1533,7 +1628,7 @@ onBeforeUnmount(() => {
 
         <template v-else-if="page === 'backups'">
           <section class="panel padded snapshot-callout">
-            <span class="storage-icon">▧</span>
+            <span class="storage-icon"><Icon name="archive" /></span>
             <div>
               <h2>把配置与时间轴，也留一份。</h2>
               <p class="muted">
@@ -1546,7 +1641,7 @@ onBeforeUnmount(() => {
           </section>
           <div class="section-heading">
             <h2>备份策略</h2>
-            <button @click="newBackup()">新建策略</button>
+            <button @click="newBackup()"><Icon name="plus" />新建策略</button>
           </div>
           <section class="panel">
             <div v-if="!data.backup_policies.length" class="empty compact">
@@ -1601,9 +1696,15 @@ onBeforeUnmount(() => {
             <div v-if="!jobs.length" class="empty">还没有任务记录</div>
             <div class="job-row" v-for="j in jobs.slice(0, 100)" :key="j.id">
               <div class="job-icon">
-                {{
-                  j.kind === "snapshot" ? "▧" : j.kind === "copy" ? "⇅" : "◷"
-                }}
+                <Icon
+                  :name="
+                    j.kind === 'snapshot'
+                      ? 'archive'
+                      : j.kind === 'copy'
+                        ? 'backups'
+                        : 'recordings'
+                  "
+                />
               </div>
               <div class="job-description">
                 <strong>{{ jobNames[j.kind] }}</strong
@@ -1617,15 +1718,7 @@ onBeforeUnmount(() => {
               <div class="job-progress" v-if="j.state === 'running'">
                 <span :style="{ width: j.progress + '%' }"></span>
               </div>
-              <span
-                :class="[
-                  'badge',
-                  j.state === 'completed'
-                    ? 'green'
-                    : j.state === 'failed'
-                      ? 'red'
-                      : 'neutral',
-                ]"
+              <span :class="['badge', badgeTone(j.state)]"
                 >{{ label(j.state)
                 }}{{
                   j.state === "running" ? " " + j.progress + "%" : ""
@@ -1672,10 +1765,22 @@ onBeforeUnmount(() => {
                 </p>
               </div>
             </div>
+            <div v-if="!data.channels.length" class="empty compact">
+              还没有接入摄像头，可在账号管理中导入设备后配置录像策略。
+            </div>
             <div class="record-policy" v-for="c in data.channels" :key="c.id">
               <div>
-                <strong>{{ c.name }}</strong
-                ><small>{{ c.model }} · 镜头 {{ c.lens }}</small>
+                <div class="policy-title">
+                  <strong>{{ c.name }}</strong
+                  ><span
+                    :class="[
+                      'badge',
+                      policy(c.id).enabled ? 'green' : 'neutral',
+                    ]"
+                    >{{ policy(c.id).enabled ? "已启用" : "已暂停" }}</span
+                  >
+                </div>
+                <small>{{ c.model }} · 镜头 {{ c.lens }}</small>
               </div>
               <label
                 >连接<select
@@ -1722,22 +1827,17 @@ onBeforeUnmount(() => {
             <span class="muted">状态以媒体进展与已完成分片为依据</span>
           </div>
           <section class="panel">
+            <div v-if="!data.channels.length" class="empty compact">
+              还没有通道健康记录。
+            </div>
             <div v-for="c in data.channels" :key="c.id" class="health-row">
               <div>
                 <strong>{{ c.name }}</strong
                 ><small>{{ health(c.id).reason }}</small>
               </div>
-              <span
-                :class="[
-                  'badge',
-                  ['recording', 'receiving'].includes(health(c.id).state)
-                    ? 'green'
-                    : ['stalled', 'unavailable'].includes(health(c.id).state)
-                      ? 'red'
-                      : 'neutral',
-                ]"
-                >{{ label(health(c.id).state) }}</span
-              >
+              <span :class="['badge', badgeTone(health(c.id).state)]">{{
+                label(health(c.id).state)
+              }}</span>
               <div>
                 <small>最后媒体进展</small>{{ fmt(health(c.id).last_media) }}
               </div>
@@ -1847,13 +1947,15 @@ onBeforeUnmount(() => {
                     }}
                   </p>
                 </details>
-                <button
-                  class="primary"
-                  :disabled="!!busy"
-                  @click="applyRecovery(recovery.id)"
-                >
-                  应用此恢复包</button
-                ><button @click="recovery = undefined">取消</button>
+                <div class="recovery-preview-actions">
+                  <button
+                    class="primary"
+                    :disabled="!!busy"
+                    @click="applyRecovery(recovery.id)"
+                  >
+                    应用此恢复包</button
+                  ><button @click="recovery = undefined">取消</button>
+                </div>
               </div>
               <div v-if="rollbackID" class="message success">
                 已保留应用前的回滚点。<button
@@ -1902,7 +2004,7 @@ onBeforeUnmount(() => {
             @click="modal = ''"
             aria-label="关闭对话框"
           >
-            ×
+            <Icon name="close" />
           </button>
         </div>
         <form
@@ -2061,7 +2163,7 @@ onBeforeUnmount(() => {
             aria-label="关闭告警中心"
             @click="alertOpen = false"
           >
-            ×
+            <Icon name="close" />
           </button>
         </div>
         <label class="checkbox-label"
@@ -2071,7 +2173,7 @@ onBeforeUnmount(() => {
           />显示已恢复的记录</label
         >
         <div v-if="!visibleAlerts.length" class="empty">
-          <span class="check-circle">✓</span>目前没有待处理的告警
+          <span class="check-circle"><Icon name="check" /></span>目前没有待处理的告警
         </div>
         <article v-for="a in visibleAlerts" :key="a.id" class="alert-item">
           <div class="section-heading">
