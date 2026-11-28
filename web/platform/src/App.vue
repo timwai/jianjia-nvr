@@ -98,7 +98,8 @@ const replayMode = ref<"native" | "compatible">("native");
 const replayPending = ref(false);
 const replayComplete = ref(false);
 let replayOffset = 0,
-  playerSequence = 0;
+  playerSequence = 0,
+  replayFailed = false;
 let hls: import("hls.js/light").default | undefined;
 let replayRequest = 0,
   replayStarted = 0,
@@ -387,7 +388,7 @@ function nativePlayback(s: Item) {
   );
 }
 function updateReplay(j: Item) {
-  if (j.id !== replayJob.value) return;
+  if (j.id !== replayJob.value || replayFailed) return;
   const alreadyPlaying = !!replayURL.value;
   replayComplete.value = j.state === "completed";
   if (
@@ -441,6 +442,7 @@ function updateReplay(j: Item) {
 async function playSegment(s: Item, seek = 0, mode?: "native" | "compatible") {
   const sequence = ++replayRequest;
   clearTimeout(replayTimer);
+  replayFailed = false;
   activeSegment.value = s;
   replayComplete.value = false;
   replayURL.value = "";
@@ -506,6 +508,7 @@ function replayError(event: Event) {
       replayOffset + Math.max(requestedSeek.value, video.currentTime || 0);
     playSegment(activeSegment.value, seek, "compatible");
   } else {
+    replayFailed = true;
     replayPending.value = false;
     replayStatus.value = "录像加载失败，请重试或切换兼容播放";
     replayURL.value = "";
@@ -538,6 +541,7 @@ watch([replayURL, page], async ([url, currentPage]) => {
       hls = instance;
       instance.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal && sequence === playerSequence) {
+          replayFailed = true;
           replayStatus.value = "兼容画面加载失败，请重试";
           replayURL.value = "";
         }
@@ -554,6 +558,7 @@ watch([replayURL, page], async ([url, currentPage]) => {
     }
   } catch (e) {
     if (sequence !== playerSequence || disposed) return;
+    replayFailed = true;
     replayStatus.value = e instanceof Error ? e.message : "播放器初始化失败";
     replayURL.value = "";
   }
