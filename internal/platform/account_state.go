@@ -30,8 +30,7 @@ func (s *Server) restrictedState(w http.ResponseWriter, r *http.Request, u *loca
 		allJobs, _ := readAll[Job](s.store, "jobs")
 		for _, j := range allJobs {
 			if j.Owner == u.ID && permitted(u, j.ChannelID) {
-				j.Artifact = ""
-				jobs = append(jobs, j)
+				jobs = append(jobs, s.publicJob(j))
 			}
 		}
 		allMarks, _ := readAll[Bookmark](s.store, "bookmarks")

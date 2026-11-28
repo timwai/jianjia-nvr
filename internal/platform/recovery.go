@@ -686,6 +686,10 @@ func (s *Server) serveArtifact(w http.ResponseWriter, r *http.Request, id string
 		bad(w, 404, "任务没有可下载的文件")
 		return
 	}
+	if j.Kind == "replay" && j.PlaybackMode == "stream" {
+		bad(w, 404, "此任务通过流式回放接口播放")
+		return
+	}
 	if j.State != "completed" && !(j.State == "failed" && j.Kind == "snapshot") {
 		bad(w, 409, "文件尚未准备好")
 		return

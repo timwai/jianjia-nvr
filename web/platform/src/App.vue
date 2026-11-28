@@ -6,6 +6,7 @@ import {
   reactive,
   ref,
   watch,
+  nextTick,
 } from "vue";
 import Player from "./Player.vue";
 import Accounts from "./Accounts.vue";
@@ -93,6 +94,15 @@ const activeSegment = ref<Item>(),
   replayURL = ref(""),
   replayStatus = ref(""),
   replayVideo = ref<HTMLVideoElement>();
+const replayMode = ref<"native" | "compatible">("native");
+const replayPending = ref(false);
+const replayComplete = ref(false);
+let replayOffset = 0,
+  playerSequence = 0;
+let hls: import("hls.js/light").default | undefined;
+let replayRequest = 0,
+  replayStarted = 0,
+  prefetched = "";
 const rangeStart = ref(""),
   rangeEnd = ref("");
 const locateTime = ref(""),
@@ -104,6 +114,7 @@ const recovery = ref<Item>(),
   rollbackID = ref(""),
   fileInput = ref<HTMLInputElement>();
 let timer: ReturnType<typeof setInterval>;
+let replayTimer: ReturnType<typeof setTimeout>;
 let refreshCount = 0;
 let refreshing = false,
   disposed = false;
@@ -306,15 +317,7 @@ async function refresh() {
     }
     if (replayJob.value) {
       const j = v.jobs.find((j: Item) => j.id === replayJob.value);
-      if (j?.state === "completed") {
-        replayURL.value = API + "jobs/" + j.id + "/file";
-        replayStatus.value = "";
-      } else if (j?.state === "failed" || j?.state === "interrupted") {
-        replayStatus.value = j.error || "回放准备失败";
-      } else if (j?.state === "expired") {
-        replayStatus.value = "回放缓存已过期，请重新选择分片";
-        replayURL.value = "";
-      } else replayStatus.value = "正在准备兼容画面…";
+      if (j) updateReplay(j);
     }
   } catch (e) {
     connected.value = false;
@@ -370,21 +373,217 @@ async function savePolicy(c: Item, changes: Item) {
     notice.value = changes.enabled === false ? "录像已暂停" : "录像策略已保存";
   });
 }
-async function playSegment(s: Item, seek = 0) {
-  await act("replay", async () => {
-    activeSegment.value = s;
+function nativePlayback(s: Item) {
+  const codec = {
+    hevc: "hvc1.1.6.L153.B0",
+    h265: "hvc1.1.6.L153.B0",
+    h264: "avc1.640033",
+  }[s.codec as string];
+  return (
+    !!codec &&
+    !!document
+      .createElement("video")
+      .canPlayType(`video/mp4; codecs="${codec},mp4a.40.2"`)
+  );
+}
+function updateReplay(j: Item) {
+  if (j.id !== replayJob.value) return;
+  const alreadyPlaying = !!replayURL.value;
+  replayComplete.value = j.state === "completed";
+  if (
+    j.state === "completed" ||
+    (j.playback_mode === "stream" && j.ready && j.state === "running")
+  ) {
+    replayURL.value =
+      API +
+      "jobs/" +
+      j.id +
+      (j.playback_mode === "stream" ? "/hls/index.m3u8" : "/file");
+    replayPending.value = false;
+    replayStatus.value = "";
+    if (
+      alreadyPlaying &&
+      j.state === "completed" &&
+      page.value === "recordings"
+    )
+      prefetchNext();
+  } else if (["failed", "interrupted", "expired"].includes(j.state)) {
+    if (
+      j.state === "failed" &&
+      replayMode.value === "native" &&
+      activeSegment.value
+    ) {
+      playSegment(activeSegment.value, requestedSeek.value, "compatible");
+      return;
+    }
+    replayPending.value = false;
     replayURL.value = "";
-    replayJob.value = "";
-    requestedSeek.value = seek;
-    replayStatus.value = "正在准备兼容画面…";
+    replayStatus.value =
+      j.error ||
+      (j.state === "expired"
+        ? "回放缓存已过期，请重试"
+        : "回放准备失败，请重试");
+  } else {
+    replayPending.value = true;
+    const elapsed = Math.max(
+      0,
+      Math.floor((Date.now() - replayStarted) / 1000),
+    );
+    const title =
+      j.state === "queued"
+        ? "等待播放任务"
+        : replayMode.value === "native"
+          ? "正在打开原画录像"
+          : "当前浏览器需要兼容播放，正在转换";
+    replayStatus.value = `${title}${j.progress ? ` · ${j.progress}%` : ""} · ${elapsed} 秒`;
+  }
+}
+async function playSegment(s: Item, seek = 0, mode?: "native" | "compatible") {
+  const sequence = ++replayRequest;
+  clearTimeout(replayTimer);
+  activeSegment.value = s;
+  replayComplete.value = false;
+  replayURL.value = "";
+  replayJob.value = "";
+  replayMode.value = mode || (nativePlayback(s) ? "native" : "compatible");
+  replayOffset = replayMode.value === "compatible" ? seek : 0;
+  requestedSeek.value = replayMode.value === "native" ? seek : 0;
+  replayStarted = Date.now();
+  replayPending.value = true;
+  replayStatus.value =
+    replayMode.value === "native"
+      ? "正在打开原画录像…"
+      : "当前浏览器需要兼容播放，正在转换…";
+  rangeStart.value = localDate(s.start);
+  rangeEnd.value = localDate(s.end);
+  try {
     const j = await api("jobs", "POST", {
       kind: "replay",
       source: s.locations[0].id,
+      playback_mode: replayMode.value === "native" ? "native" : "stream",
+      start:
+        replayMode.value === "compatible" && seek > 0
+          ? new Date(+new Date(s.start) + seek * 1000).toISOString()
+          : undefined,
     });
+    if (sequence !== replayRequest || disposed) return;
     replayJob.value = j.id;
-    rangeStart.value = localDate(s.start);
-    rangeEnd.value = localDate(s.end);
-  });
+    updateReplay(j);
+    pollReplay(sequence, j.id);
+  } catch (e) {
+    if (sequence !== replayRequest || disposed) return;
+    replayPending.value = false;
+    replayStatus.value =
+      e instanceof Error ? e.message : "回放请求失败，请重试";
+  }
+}
+function pollReplay(sequence: number, id: string) {
+  if (!replayPending.value || sequence !== replayRequest || disposed) return;
+  replayTimer = setTimeout(async () => {
+    try {
+      const j = await api("jobs/" + id);
+      if (sequence !== replayRequest || id !== replayJob.value || disposed)
+        return;
+      updateReplay(j);
+    } catch (e) {
+      if (sequence !== replayRequest || disposed) return;
+      replayPending.value = false;
+      replayStatus.value =
+        e instanceof Error ? e.message : "播放状态读取失败，请重试";
+    }
+    pollReplay(sequence, id);
+  }, 600);
+}
+function replayError(event: Event) {
+  const video = event.target as HTMLVideoElement;
+  if (!activeSegment.value || !replayURL.value || video !== replayVideo.value)
+    return;
+  if (
+    replayMode.value === "native" &&
+    [3, 4].includes(video.error?.code || 0)
+  ) {
+    const seek =
+      replayOffset + Math.max(requestedSeek.value, video.currentTime || 0);
+    playSegment(activeSegment.value, seek, "compatible");
+  } else {
+    replayPending.value = false;
+    replayStatus.value = "录像加载失败，请重试或切换兼容播放";
+    replayURL.value = "";
+  }
+}
+watch([replayURL, page], async ([url, currentPage]) => {
+  const sequence = ++playerSequence;
+  hls?.destroy();
+  hls = undefined;
+  if (!url || currentPage !== "recordings") return;
+  await nextTick();
+  const video = replayVideo.value;
+  if (!video || sequence !== playerSequence || disposed) return;
+  try {
+    if (
+      url.endsWith(".m3u8") &&
+      !video.canPlayType("application/vnd.apple.mpegurl")
+    ) {
+      const { default: Hls } = await import("hls.js/light");
+      if (sequence !== playerSequence || disposed) return;
+      if (!Hls.isSupported())
+        throw new Error(
+          "此浏览器不支持兼容流，请使用新版 Safari、Chrome 或 Edge",
+        );
+      const instance = new Hls({
+        startPosition: 0,
+        liveDurationInfinity: true,
+        backBufferLength: 30,
+      });
+      hls = instance;
+      instance.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal && sequence === playerSequence) {
+          replayStatus.value = "兼容画面加载失败，请重试";
+          replayURL.value = "";
+        }
+      });
+      instance.on(Hls.Events.MANIFEST_PARSED, () => {
+        video.play().catch(() => {});
+      });
+      instance.loadSource(url);
+      instance.attachMedia(video);
+    } else {
+      video.src = url;
+      video.load();
+      video.play().catch(() => {});
+    }
+  } catch (e) {
+    if (sequence !== playerSequence || disposed) return;
+    replayStatus.value = e instanceof Error ? e.message : "播放器初始化失败";
+    replayURL.value = "";
+  }
+});
+async function prefetchNext() {
+  if (!activeSegment.value) return;
+  if (replayMode.value === "compatible" && !replayComplete.value) return;
+  const list = segments.value.filter(
+    (s) => s.channel_id === activeSegment.value?.channel_id,
+  );
+  const next =
+    list[list.findIndex((s) => s.id === activeSegment.value?.id) + 1];
+  if (
+    !next ||
+    +new Date(next.start) - +new Date(activeSegment.value.end) > 2000
+  )
+    return;
+  const mode = replayMode.value;
+  const key = next.id + ":" + mode;
+  if (prefetched === key) return;
+  prefetched = key;
+  try {
+    await api("jobs", "POST", {
+      kind: "replay",
+      source: next.locations[0].id,
+      playback_mode: mode === "native" ? "native" : "stream",
+    });
+  } catch {
+    if (prefetched === key) prefetched = "";
+  }
 }
 async function locate() {
   const time = +new Date(locateTime.value);
@@ -431,7 +630,7 @@ function adjacentSegment(step: number, continuous = false) {
     notice.value = "后续录像存在缺口，连续播放已停止。选择下一片可继续。";
     return;
   }
-  if (next) playSegment(next);
+  if (next) playSegment(next, 0, continuous ? replayMode.value : undefined);
 }
 async function submitJob(kind: string, params: Item = {}) {
   await act(kind, async () => {
@@ -539,8 +738,12 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   disposed = true;
+  replayRequest++;
+  playerSequence++;
+  hls?.destroy();
   segmentRequest++;
   clearInterval(timer);
+  clearTimeout(replayTimer);
   window.removeEventListener("keydown", keydown);
   window.removeEventListener("hashchange", syncRoute);
 });
@@ -739,7 +942,8 @@ onBeforeUnmount(() => {
                   policy(c.id).enabled
                     ? libraryName(policy(c.id).library_id)
                     : "尚未启用录像"
-                }}</span><button
+                }}</span
+                ><button
                   class="text-button"
                   @click="
                     selectedChannel = c.id;
@@ -764,9 +968,8 @@ onBeforeUnmount(() => {
               </div>
               <div v-for="j in jobs.slice(0, 4)" :key="j.id" class="list-row">
                 <div>
-                  <strong>{{ jobNames[j.kind] }}</strong><small>{{
-                    fmt(j.created, true)
-                  }}</small>
+                  <strong>{{ jobNames[j.kind] }}</strong
+                  ><small>{{ fmt(j.created, true) }}</small>
                 </div>
                 <span
                   :class="[
@@ -794,7 +997,8 @@ onBeforeUnmount(() => {
               <div v-for="a in activeAlerts.slice(0, 3)" class="alert-row">
                 <span class="warning-mark">!</span>
                 <div>
-                  <strong>{{ a.message }}</strong><small
+                  <strong>{{ a.message }}</strong
+                  ><small
                     >{{ fmt(a.last, true) }} · 已合并 {{ a.count }} 次</small
                   >
                 </div>
@@ -919,10 +1123,11 @@ onBeforeUnmount(() => {
               <video
                 v-if="replayURL"
                 ref="replayVideo"
-                :src="replayURL"
                 controls
                 autoplay
                 playsinline
+                @error="replayError"
+                @loadeddata="prefetchNext()"
                 @loadedmetadata="
                   replayVideo && (replayVideo.currentTime = requestedSeek)
                 "
@@ -931,7 +1136,27 @@ onBeforeUnmount(() => {
               <div v-else class="replay-placeholder">
                 <span class="large-clock">◷</span
                 ><strong>{{ replayStatus || "选择时间轴上的录像" }}</strong>
-                <p>原始录像独立保留，回放按需生成兼容画面。</p>
+                <p>支持原画时直接播放，仅在浏览器需要时转换格式。</p>
+                <button
+                  v-if="activeSegment && !replayPending"
+                  @click="
+                    playSegment(
+                      activeSegment,
+                      replayOffset + requestedSeek,
+                      replayMode,
+                    )
+                  "
+                >
+                  重试播放
+                </button>
+                <button
+                  v-if="activeSegment && replayMode === 'native'"
+                  @click="
+                    playSegment(activeSegment, requestedSeek, 'compatible')
+                  "
+                >
+                  切换兼容播放
+                </button>
               </div>
             </div>
             <div class="replay-caption">
@@ -940,14 +1165,32 @@ onBeforeUnmount(() => {
                   activeSegment
                     ? channelName(activeSegment.channel_id)
                     : "录像回放"
-                }}</strong><span>{{
+                }}</strong
+                ><span>{{
                   activeSegment
                     ? fmt(activeSegment.start, true) +
                       " — " +
                       fmt(activeSegment.end)
                     : "绿色表示已有录像，空白表示没有已索引的分片"
                 }}</span>
+                <small v-if="activeSegment">{{
+                  replayMode === "native"
+                    ? "原画回放"
+                    : "兼容回放 · 最高 720p · 边转换边播放"
+                }}</small>
               </div>
+              <button
+                v-if="activeSegment && replayURL && replayMode === 'native'"
+                @click="
+                  playSegment(
+                    activeSegment,
+                    replayVideo?.currentTime || requestedSeek,
+                    'compatible',
+                  )
+                "
+              >
+                兼容播放
+              </button>
               <button
                 :disabled="!activeSegment || !!busy"
                 @click="adjacentSegment(-1)"
@@ -1081,7 +1324,8 @@ onBeforeUnmount(() => {
               class="list-row"
             >
               <div>
-                <strong>{{ mark.title }}</strong><small
+                <strong>{{ mark.title }}</strong
+                ><small
                   >{{ channelName(mark.channel_id) }} ·
                   {{ fmt(mark.start, true) }} — {{ fmt(mark.end) }}</small
                 >
@@ -1215,7 +1459,8 @@ onBeforeUnmount(() => {
                   : l.path || "等待重新关联目录"
               }}</code>
               <div class="capacity-label">
-                <strong>{{ bytes(l.used_bytes) }}</strong><span>{{
+                <strong>{{ bytes(l.used_bytes) }}</strong
+                ><span>{{
                   l.quota_bytes ? "配额 " + bytes(l.quota_bytes) : "未设置配额"
                 }}</span>
               </div>
@@ -1300,14 +1545,16 @@ onBeforeUnmount(() => {
               :key="b.id"
             >
               <div>
-                <strong>{{ b.name }}</strong><small
+                <strong>{{ b.name }}</strong
+                ><small
                   >{{ libraryName(b.source) }} → {{ libraryName(b.target) }} ·
                   每 {{ b.interval_hours }} 小时</small
                 ><small>上次调度：{{ fmt(b.last_run, true) }}</small>
               </div>
               <span :class="['badge', b.enabled ? 'green' : 'neutral']">{{
                 b.enabled ? "自动运行" : "已暂停"
-              }}</span><button
+              }}</span
+              ><button
                 :disabled="!!busy"
                 @click="
                   submitJob('copy', {
@@ -1346,7 +1593,8 @@ onBeforeUnmount(() => {
                 }}
               </div>
               <div class="job-description">
-                <strong>{{ jobNames[j.kind] }}</strong><small
+                <strong>{{ jobNames[j.kind] }}</strong
+                ><small
                   >{{ j.channel_id ? channelName(j.channel_id) + " · " : ""
                   }}{{ fmt(j.created, true)
                   }}{{ j.target ? " · " + libraryName(j.target) : "" }}</small
@@ -1413,9 +1661,8 @@ onBeforeUnmount(() => {
             </div>
             <div class="record-policy" v-for="c in data.channels" :key="c.id">
               <div>
-                <strong>{{ c.name }}</strong><small
-                  >{{ c.model }} · 镜头 {{ c.lens }}</small
-                >
+                <strong>{{ c.name }}</strong
+                ><small>{{ c.model }} · 镜头 {{ c.lens }}</small>
               </div>
               <label
                 >连接<select
@@ -1464,9 +1711,8 @@ onBeforeUnmount(() => {
           <section class="panel">
             <div v-for="c in data.channels" :key="c.id" class="health-row">
               <div>
-                <strong>{{ c.name }}</strong><small>{{
-                  health(c.id).reason
-                }}</small>
+                <strong>{{ c.name }}</strong
+                ><small>{{ health(c.id).reason }}</small>
               </div>
               <span
                 :class="[
@@ -1818,7 +2064,8 @@ onBeforeUnmount(() => {
           <div class="section-heading">
             <span :class="['badge', a.state === 'active' ? 'red' : 'green']">{{
               label(a.state)
-            }}</span><small>{{ fmt(a.last, true) }}</small>
+            }}</span
+            ><small>{{ fmt(a.last, true) }}</small>
           </div>
           <h3>{{ a.message }}</h3>
           <p class="muted">

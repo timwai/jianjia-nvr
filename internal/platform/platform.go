@@ -64,6 +64,7 @@ type Server struct {
 	alertMu           sync.Mutex
 	cacheMu           sync.Mutex
 	jobQueueMu        sync.Mutex
+	jobWake           chan struct{}
 	controlMu         sync.RWMutex
 	unobserve         func()
 	configuredSources map[string]bool
@@ -162,7 +163,7 @@ func NewServer(cfg Config, channels []Channel) (*Server, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{cfg: cfg, store: st, ctx: ctx, cancel: cancel, channels: channels, runs: map[string]context.CancelFunc{}, runDone: map[string]chan struct{}{}, activeJobs: map[string]bool{}, health: map[string]Health{}}
+	s := &Server{cfg: cfg, store: st, ctx: ctx, cancel: cancel, channels: channels, runs: map[string]context.CancelFunc{}, runDone: map[string]chan struct{}{}, activeJobs: map[string]bool{}, health: map[string]Health{}, jobWake: make(chan struct{}, 1)}
 	s.configuredSources = map[string]bool{}
 	s.managedSources = map[string][]string{}
 	for _, c := range channels {
