@@ -242,6 +242,41 @@ func TestManagementDeviceRenameAndRemovalSurviveRebuild(t *testing.T) {
 	}
 }
 
+func TestManagementDeviceOverridesRecovery(t *testing.T) {
+	s := testServer(t)
+	original := deviceOverride{ID: "cam", Name: "恢复名称", Removed: true}
+	_ = s.store.put("device_overrides", original.ID, original)
+	bundle, err := bundleFromStore(s.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bundle.DeviceOverrides) != 1 || bundle.DeviceOverrides[0] != original {
+		t.Fatal("device state omitted from recovery bundle")
+	}
+	_ = s.store.put("device_overrides", original.ID, deviceOverride{ID: "cam", Name: "修改后的名称"})
+	_ = os.MkdirAll(filepath.Join(s.cfg.DataDir, "recovery"), 0700)
+	id := uid()
+	if err = atomicJSON(filepath.Join(s.cfg.DataDir, "recovery", id+".json"), bundle); err != nil {
+		t.Fatal(err)
+	}
+	rollback, err := s.applyRecovery(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored deviceOverride
+	_ = s.store.get("device_overrides", original.ID, &restored)
+	if restored != original {
+		t.Fatal("device settings were not restored", restored)
+	}
+	if _, err = s.applyRecovery(rollback); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.store.get("device_overrides", original.ID, &restored)
+	if restored.Name != "修改后的名称" || restored.Removed {
+		t.Fatal("device settings were not rolled back", restored)
+	}
+}
+
 func TestManagementMembersCannotDeleteOrControlPrivacy(t *testing.T) {
 	s := identityServer(t)
 	admin, _ := setupIdentity(t, s)

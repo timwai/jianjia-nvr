@@ -31,7 +31,7 @@
 - 同一 DeviceID 的移动和常看位置调用互斥；会话撤销或服务关闭时取消活动移动，并在退出前发送停止。
 - 常看位置按型号选择 MIoT 服务，切换前重新确认编号仍在设备返回的列表中。名称支持 Base64 UTF-8，页面按文本显示。不创建、删除或覆盖米家中的位置。
 - 错误经过脱敏，账号、DID、签名 URL 和云端原始响应不会返回浏览器。前端停止操作可抢占方向操作的反馈。
-- 本次范围为方向、停止和已有常看位置。夜视、隐私开关、格式化、重启和音频对讲尚未接入。
+- 方向、停止和已有常看位置之外，C700 的物理遮蔽读写已接入“账号与访问”的设备管理，接口和验证边界见 [日常管理](management.md)。夜视、格式化、重启和音频对讲尚未接入。
 
 方向协议参考 [go2rtc 的 MISS 电机实现提案](https://github.com/AlexxIT/go2rtc/pull/2531)和 [xiaomi-onvif 的实现](https://github.com/SincereXIA/xiaomi-onvif/blob/main/pkg/xiaomi/miss/client.go)。常看位置编号核对 [C700 官方 MIoT 规格](https://miot-spec.org/miot-spec-v2/instance?type=urn:miot-spec-v2:device:camera:0000A01C:chuangmi-81ac1:5)与 [CW501D 官方 MIoT 规格](https://miot-spec.org/miot-spec-v2/instance?type=urn:miot-spec-v2:device:camera:0000A01C:isa-cw501d:2:0000D070)。新控制接口、权限和界面基于见家自身结构实现，不引入 ONVIF 服务或第三方二进制。
 

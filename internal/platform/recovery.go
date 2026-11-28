@@ -19,16 +19,17 @@ import (
 )
 
 type recoveryBundle struct {
-	Version          int            `json:"version"`
-	Created          time.Time      `json:"created"`
-	Libraries        []Library      `json:"libraries"`
-	Channels         []Channel      `json:"channels"`
-	Policies         []Policy       `json:"policies"`
-	BackupPolicies   []BackupPolicy `json:"backup_policies"`
-	Settings         Settings       `json:"settings"`
-	Segments         []Segment      `json:"segments"`
-	ExpectedRevision string         `json:"expected_revision,omitempty"`
-	Bookmarks        []Bookmark     `json:"bookmarks"`
+	Version          int              `json:"version"`
+	Created          time.Time        `json:"created"`
+	Libraries        []Library        `json:"libraries"`
+	Channels         []Channel        `json:"channels"`
+	Policies         []Policy         `json:"policies"`
+	BackupPolicies   []BackupPolicy   `json:"backup_policies"`
+	Settings         Settings         `json:"settings"`
+	Segments         []Segment        `json:"segments"`
+	ExpectedRevision string           `json:"expected_revision,omitempty"`
+	Bookmarks        []Bookmark       `json:"bookmarks"`
+	DeviceOverrides  []deviceOverride `json:"device_overrides,omitempty"`
 }
 type recoveryPreview struct {
 	ID             string    `json:"id"`
@@ -44,6 +45,9 @@ type recoveryPreview struct {
 func bundleFromStore(st *Store) (recoveryBundle, error) {
 	b := recoveryBundle{Version: 1, Created: time.Now().UTC()}
 	var e error
+	if b.DeviceOverrides, e = readAll[deviceOverride](st, "device_overrides"); e != nil {
+		return b, e
+	}
 	if b.Libraries, e = readAll[Library](st, "libraries"); e != nil {
 		return b, e
 	}
@@ -336,6 +340,13 @@ func validateBundle(b recoveryBundle) error {
 		return errors.New("恢复清单规模或版本无效")
 	}
 	libs := map[string]bool{}
+	devices := map[string]bool{}
+	for _, v := range b.DeviceOverrides {
+		if validateID(v.ID) != nil || devices[v.ID] || len([]rune(v.Name)) > 80 {
+			return errors.New("恢复包中的设备管理设置无效")
+		}
+		devices[v.ID] = true
+	}
 	for _, mark := range b.Bookmarks {
 		if validateID(mark.ID) != nil || validateID(mark.ChannelID) != nil || strings.TrimSpace(mark.Title) == "" || len(mark.Title) > 200 || !mark.End.After(mark.Start) {
 			return errors.New("恢复包中的录像标记无效")
@@ -473,7 +484,7 @@ func (s *Server) applyRecovery(id string) (string, error) {
 		return "", e
 	}
 	defer tx.Rollback()
-	for _, q := range []string{"DELETE FROM locations", "DELETE FROM segments", "DELETE FROM records WHERE kind IN ('libraries','policies','backup_policies','settings','bookmarks','restored_channels','channels')"} {
+	for _, q := range []string{"DELETE FROM locations", "DELETE FROM segments", "DELETE FROM records WHERE kind IN ('libraries','policies','backup_policies','settings','bookmarks','restored_channels','channels','device_overrides')"} {
 		if _, e = tx.Exec(q); e != nil {
 			return "", e
 		}
@@ -485,6 +496,11 @@ func (s *Server) applyRecovery(id string) (string, error) {
 		}
 		_, e = tx.Exec("INSERT INTO records(kind,id,data) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data", kind, id, raw)
 		return e
+	}
+	for _, v := range b.DeviceOverrides {
+		if e = put("device_overrides", v.ID, v); e != nil {
+			return "", e
+		}
 	}
 	for _, l := range b.Libraries {
 		l.State = "unchecked"
