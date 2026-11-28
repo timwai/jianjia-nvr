@@ -85,6 +85,7 @@ type Location struct {
 	State     string `json:"state"`
 }
 type Health struct {
+	Stream       string    `json:"stream,omitempty"`
 	ID           string    `json:"id"`
 	State        string    `json:"state"`
 	LastMedia    time.Time `json:"last_media"`

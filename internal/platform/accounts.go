@@ -231,6 +231,9 @@ func (s *Server) authorizePlatform(w http.ResponseWriter, r *http.Request) bool 
 	}
 	p := r.URL.Path[strings.Index(r.URL.Path, "/api/platform/")+len("/api/platform/"):]
 	parts := strings.Split(p, "/")
+	if (r.Method == "GET" || r.Method == "HEAD") && len(parts) == 3 && parts[0] == "channels" && parts[2] == "connection" && permitted(u, parts[1]) {
+		return true
+	}
 	if r.Method == "GET" || r.Method == "HEAD" {
 		if p == "state" {
 			return true

@@ -658,7 +658,8 @@ func (s *Server) restoreChannels(channels []Channel) {
 			changed = true
 		}
 	}
-	if !changed {
+	if !changed && len(channels) == 0 {
+		s.applyDeviceOverrides()
 		return
 	}
 	s.channels = discoverChannels()
@@ -679,6 +680,7 @@ func (s *Server) restoreChannels(channels []Channel) {
 		s.healthMu.Unlock()
 		_ = s.store.put("channels", c.ID, c)
 	}
+	s.applyDeviceOverrides()
 }
 func (s *Server) serveArtifact(w http.ResponseWriter, r *http.Request, id string) {
 	var j Job

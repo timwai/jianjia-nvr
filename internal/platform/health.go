@@ -333,6 +333,8 @@ func (s *Server) retryIngest() {
 	}
 }
 func (s *Server) scheduleBackups() {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
 	policies, _ := readAll[BackupPolicy](s.store, "backup_policies")
 	jobs, _ := readAll[Job](s.store, "jobs")
 	for _, p := range policies {
@@ -428,6 +430,12 @@ func (s *Server) prune(ctx context.Context, l Library) {
 	_, _ = s.store.db.Exec("DELETE FROM segments WHERE NOT EXISTS (SELECT 1 FROM locations WHERE locations.segment=segments.id)")
 }
 func (s *Server) pruneCache() {
+	if !s.artifactMu.TryLock() {
+		return
+	}
+	defer s.artifactMu.Unlock()
+	s.jobQueueMu.Lock()
+	defer s.jobQueueMu.Unlock()
 	s.jobsMu.Lock()
 	defer s.jobsMu.Unlock()
 	busy := false
