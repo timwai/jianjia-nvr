@@ -10,11 +10,13 @@ import (
 )
 
 var (
-	Version    string
-	Modules    []string
-	UserAgent  string
-	ConfigPath string
-	Info       = make(map[string]any)
+	Version string
+	// BuildRevision supplies provenance when container contexts omit .git.
+	BuildRevision string
+	Modules       []string
+	UserAgent     string
+	ConfigPath    string
+	Info          = make(map[string]any)
 )
 
 const usage = `Usage of go2rtc:
@@ -90,6 +92,10 @@ func Init() {
 }
 
 func readRevisionTime() (revision, vcsTime string) {
+	revision = BuildRevision
+	if len(revision) > 7 {
+		revision = revision[:7]
+	}
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, setting := range info.Settings {
 			switch setting.Key {

@@ -1,0 +1,16 @@
+# Container defaults. Private device settings belong in /config/jianjia-nvr.yaml.
+streams: {}
+xiaomi: {}
+api:
+  listen: ":11984"
+rtsp:
+  listen: "127.0.0.1:11554"
+webrtc:
+  listen: ":11555"
+log:
+  level: info
+platform:
+  enabled: true
+  data_dir: /data
+  segment_seconds: 60
+  cache_bytes: 21474836480

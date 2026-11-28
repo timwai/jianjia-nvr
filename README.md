@@ -47,12 +47,13 @@ npm --prefix web/platform run build
 
 独立本机 S3 服务测试使用 `JIANJIA_TEST_S3`，示例见 [运行说明](docs/xiaomi-platform/implementation.md)。普通测试无需摄像头账号，也不连接真实设备。
 
-GitHub Actions 对本项目范围执行回归、S3 集成、前端构建和跨平台编译；不会自动发布 Docker 镜像。上游工作流保存在 [.github/upstream-workflows](.github/upstream-workflows)，不在新项目中执行。
+GitHub Actions 对本项目范围执行回归、S3 集成、前端构建和跨平台编译。镜像通过独立的 `Jianjia NVR Image` 工作流手动发布，目标为 `ghcr.io/timwai/jianjia-nvr`，支持 amd64 / arm64，两个架构通过容器检查后才更新 `latest`。上游工作流保存在 [.github/upstream-workflows](.github/upstream-workflows)，不在新项目中执行。
 
 ## 文档
 
 - [运行与配置](docs/xiaomi-platform/implementation.md)
 - [登录、角色与小米授权](docs/xiaomi-platform/accounts.md)
+- [Docker 镜像与运行](docs/xiaomi-platform/docker.md)
 - [设计与范围](docs/xiaomi-platform/design.md)
 - [真实本地测试](docs/xiaomi-platform/local-testing.md)
 - [代码自审与修复验证](docs/xiaomi-platform/code-review.md)

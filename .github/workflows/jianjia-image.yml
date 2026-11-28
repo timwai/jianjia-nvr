@@ -1,0 +1,114 @@
+name: Jianjia NVR Image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jianjia-image-main
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image identity
+        id: image
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          echo "candidate=$image:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "revision=$image:sha-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+      - name: Protect private package namespace
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          kind=$(gh api "repos/$GITHUB_REPOSITORY" --jq .owner.type)
+          case "$kind" in User) owner_api=users ;; Organization) owner_api=orgs ;; *) exit 1 ;; esac
+          endpoint="$owner_api/$GITHUB_REPOSITORY_OWNER/packages/container/${GITHUB_REPOSITORY#*/}"
+          echo "JIANJIA_PACKAGE_API=$endpoint" >> "$GITHUB_ENV"
+          if metadata=$(gh api "$endpoint" 2>&1); then
+            printf '%s' "$metadata" | jq -e '.visibility == "private" and .repository.full_name == env.GITHUB_REPOSITORY' >/dev/null
+          else
+            case "$metadata" in
+              *'HTTP 404'*) ;; # A new package is private by default.
+              *) printf '%s\n' "$metadata"; exit 1 ;;
+            esac
+          fi
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build candidate for both architectures
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/jianjia.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.image.outputs.candidate }}
+          build-args: VCS_REF=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.title=Jianjia NVR
+            org.opencontainers.image.description=见家 NVR · 小米摄像头录像与多库备份
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha,scope=jianjia-nvr-image
+          cache-to: type=gha,mode=max,scope=jianjia-nvr-image
+      - name: Validate candidate containers
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+        run: |
+          sh docker/smoke-jianjia.sh "$IMAGE" linux/amd64
+          sh docker/smoke-jianjia.sh "$IMAGE" linux/arm64
+      - name: Require successful source checks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for attempt in $(seq 1 40); do
+            state=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow jianjia-ci.yml \
+              --branch main --event push --commit "$GITHUB_SHA" --limit 1 \
+              --json status,conclusion --jq '.[0] | .status + ":" + .conclusion')
+            case "$state" in
+              completed:success) exit 0 ;;
+              completed:*) echo "Source checks did not pass: $state"; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo 'Timed out waiting for source checks.'
+          exit 1
+      - name: Promote validated image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          REVISION: ${{ steps.image.outputs.revision }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          test "$current" = "$GITHUB_SHA" || { echo 'main changed during the build; stable tags were not updated.'; exit 1; }
+          gh api "$JIANJIA_PACKAGE_API" --jq .visibility | grep -qx private
+          docker buildx imagetools create \
+            --tag "$IMAGE:latest" --tag "$IMAGE:main" --tag "$REVISION" "$IMAGE@$DIGEST"
+          docker buildx imagetools inspect "$IMAGE:latest"
+          {
+            echo '### Jianjia NVR 镜像已发布'
+            echo "- 镜像：\`$IMAGE:latest\`"
+            echo "- 提交标签：\`$REVISION\`"
+            echo "- 摘要：\`$DIGEST\`"
+            echo '- 平台：linux/amd64、linux/arm64；均完成容器启动与管理员初始化检查。'
+          } >> "$GITHUB_STEP_SUMMARY"
