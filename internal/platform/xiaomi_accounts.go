@@ -387,6 +387,14 @@ func (s *Server) xiaomiAPI(w http.ResponseWriter, r *http.Request) bool {
 				bad(w, 500, "导入失败")
 				return true
 			}
+			for _, did := range v.DIDs {
+				deviceID := stable(id + ":" + did)
+				var override deviceOverride
+				if s.store.get("device_overrides", deviceID, &override) == nil && override.Removed {
+					override.Removed = false
+					_ = s.store.put("device_overrides", deviceID, override)
+				}
+			}
 			s.restoreChannels(combined)
 			jsonResponse(w, map[string]int{"channels": len(s.channels)})
 			return true

@@ -38,14 +38,14 @@ type CameraPreset struct {
 	Name string `json:"name"`
 }
 
-func cameraProperty(ctx context.Context, account, region, did, path string, service, property int, value *int) (json.RawMessage, error) {
+func cameraProperty(ctx context.Context, account, region, did, path string, service, property int, value any) (json.RawMessage, error) {
 	c, err := getCloud(account)
 	if err != nil {
 		return nil, errors.New("小米授权不可用，请重新验证账号")
 	}
 	param := map[string]any{"did": did, "siid": service, "piid": property}
 	if value != nil {
-		param["value"] = *value
+		param["value"] = value
 	}
 	body, _ := json.Marshal(map[string]any{"params": []any{param}})
 	data, err := c.WithContext(ctx).Request(GetBaseURL(region), path, string(body), nil)
@@ -53,6 +53,29 @@ func cameraProperty(ctx context.Context, account, region, did, path string, serv
 		return nil, errors.New("小米设备控制接口暂时不可用")
 	}
 	return decodeCameraProperty(data, did, service, property)
+}
+
+// C700's camera-control.on property is the device switch used by its physical
+// lens blocking mode. Never infer physical shielding support from a generic
+// camera power switch on other models.
+func CameraPhysicalPrivacy(ctx context.Context, model, account, region, did string, shielded *bool) (bool, error) {
+	if model != "chuangmi.camera.81ac1" {
+		return false, errors.New("此型号尚未确认物理遮蔽接口")
+	}
+	if shielded != nil {
+		if _, err := cameraProperty(ctx, account, region, did, "/miotspec/prop/set", 2, 1, !*shielded); err != nil {
+			return false, err
+		}
+	}
+	raw, err := cameraProperty(ctx, account, region, did, "/miotspec/prop/get", 2, 1, nil)
+	if err != nil {
+		return false, err
+	}
+	var on *bool
+	if json.Unmarshal(raw, &on) != nil || on == nil {
+		return false, errors.New("设备没有返回有效的遮蔽状态")
+	}
+	return !*on, nil
 }
 
 func decodeCameraProperty(data []byte, did string, service, property int) (json.RawMessage, error) {

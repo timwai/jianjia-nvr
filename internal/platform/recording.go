@@ -52,9 +52,13 @@ func (s *Server) probe(ctx context.Context, name string) (probeInfo, error) {
 }
 func (s *Server) supervise(ctx context.Context, p Policy) {
 	delay := 3 * time.Second
+	failed := map[string]time.Time{}
 	for ctx.Err() == nil {
 		start := time.Now()
-		e := s.record(ctx, p)
+		c, _ := s.channelSnapshot(ctx, p.ID)
+		selected := p
+		selected.Stream = nextConnection(c, failed)
+		e := s.record(ctx, selected)
 		if ctx.Err() != nil {
 			return
 		}
@@ -86,7 +90,9 @@ func (s *Server) supervise(ctx context.Context, p Policy) {
 		}
 		if time.Since(start) > time.Minute {
 			delay = 3 * time.Second
+			failed = map[string]time.Time{}
 		}
+		failed[connectionIdentity(c, selected.Stream)] = time.Now()
 		select {
 		case <-ctx.Done():
 			return
@@ -101,7 +107,7 @@ func (s *Server) record(ctx context.Context, p Policy) error {
 	defer s.persistHealth(p.ID)
 	recordCtx, cancelRecord := context.WithCancel(ctx)
 	defer cancelRecord()
-	channel, ok := s.channel(p.ID)
+	channel, ok := s.channelSnapshot(ctx, p.ID)
 	if !ok {
 		return errors.New("摄像头已移除")
 	}
@@ -167,6 +173,7 @@ func (s *Server) record(ctx context.Context, p Policy) error {
 	}
 	s.setHealth(p.ID, func(h *Health) {
 		h.SessionStart = time.Now().UTC()
+		h.Stream = stream
 		h.State = "receiving"
 		h.Reason = "等待本次连接的视频帧"
 	})

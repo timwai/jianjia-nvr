@@ -1637,7 +1637,9 @@ input::placeholder {
   color: var(--jj-text-muted);
   opacity: 0.85;
 }
-input:not([type="checkbox"]):not([type="file"]):hover:not(:disabled):not(:focus),
+input:not([type="checkbox"]):not([type="file"]):hover:not(:disabled):not(
+    :focus
+  ),
 select:hover:not(:disabled):not(:focus) {
   border-color: var(--jj-text-muted);
 }
@@ -2975,5 +2977,233 @@ button.danger:not(.text-button):hover:not(:disabled) {
 @media (max-width: 520px) {
   .field-pair {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Management layouts use the shared theme tokens and control dimensions. */
+.confirmation-dialog {
+  max-width: 460px;
+}
+.confirmation-dialog p {
+  line-height: 1.7;
+  margin: 16px 0 24px;
+}
+.management-toolbar {
+  display: flex;
+  align-items: end;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 20px;
+  margin-bottom: 24px;
+}
+.management-toolbar label {
+  display: grid;
+  gap: 8px;
+  min-width: 180px;
+  font-size: 12px;
+  color: var(--jj-text-muted);
+}
+.management-toolbar > .muted {
+  margin: auto 0 auto auto;
+}
+.management-toolbar select,
+.management-toolbar input {
+  width: 100%;
+}
+.management-row {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 20px 0;
+  border-top: 1px solid var(--jj-border);
+}
+.management-row:first-child {
+  border-top: 0;
+}
+.management-detail {
+  flex: 1;
+  min-width: 0;
+}
+.management-detail strong,
+.management-detail small {
+  display: block;
+}
+.management-detail small {
+  color: var(--jj-text-muted);
+  margin-top: 6px;
+  line-height: 1.6;
+}
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.row-actions button,
+.row-actions .button-link {
+  white-space: nowrap;
+}
+.management-job {
+  gap: 16px;
+}
+.management-job .row-actions {
+  justify-content: flex-end;
+}
+.management-job .job-description {
+  min-width: 0;
+  flex: 1;
+}
+.management-job progress {
+  width: min(320px, 100%);
+  height: 6px;
+  accent-color: var(--jj-primary);
+  display: block;
+  margin-top: 12px;
+}
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px 0;
+  flex-wrap: wrap;
+}
+.file-manager-dialog {
+  width: min(1000px, calc(100vw - 40px));
+  max-width: 1000px;
+}
+.file-manager-dialog .management-toolbar {
+  padding: 0;
+}
+.file-selection {
+  padding: 16px 0;
+  border-block: 1px solid var(--jj-border);
+}
+.file-selection .muted {
+  margin-left: auto;
+}
+.file-row code {
+  display: block;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--jj-text-muted);
+  margin-top: 6px;
+}
+.file-row > input {
+  flex-shrink: 0;
+}
+.file-meta {
+  display: grid;
+  gap: 6px;
+  text-align: right;
+  white-space: nowrap;
+}
+.device-management-row {
+  padding: 0 24px 20px;
+  border-top: 1px solid var(--jj-border);
+}
+.device-management-row:first-child {
+  border-top: 0;
+}
+.device-management-row > .management-row {
+  border: 0;
+  padding-bottom: 12px;
+}
+.device-privacy {
+  padding-top: 8px;
+}
+.device-privacy > small {
+  display: block;
+  margin-top: 10px;
+}
+.inline-edit {
+  display: flex;
+  gap: 12px;
+  align-items: end;
+  margin: 12px 0;
+  flex-wrap: wrap;
+}
+.inline-edit label {
+  flex: 1;
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--jj-text-muted);
+  min-width: 180px;
+}
+.connection-summary {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+}
+.connection-summary small {
+  color: var(--jj-text-muted);
+}
+.backup-row {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.backup-row > div:first-child {
+  min-width: 220px;
+  flex: 1;
+}
+@media (max-width: 760px) {
+  .management-toolbar {
+    gap: 12px;
+    padding: 16px;
+  }
+  .management-toolbar label {
+    flex: 1;
+    min-width: 140px;
+  }
+  .management-toolbar > .muted {
+    margin-left: 0;
+  }
+  .management-row {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .management-detail {
+    min-width: 180px;
+  }
+  .management-job .row-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .management-job .job-description {
+    min-width: 160px;
+  }
+  .device-management-row {
+    padding-inline: 16px;
+  }
+  .device-management-row > .management-row > .row-actions {
+    width: 100%;
+  }
+  .file-row {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+  }
+  .file-row .management-detail {
+    min-width: 0;
+  }
+  .file-row > .button-link {
+    grid-column: 2 / 4;
+    justify-self: start;
+  }
+  .file-selection {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .file-selection .muted {
+    margin-left: 0;
+  }
+  .file-manager-dialog {
+    padding: 20px;
+  }
+  .backup-row > div:first-child {
+    width: 100%;
+    min-width: 0;
   }
 }

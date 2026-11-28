@@ -361,4 +361,21 @@ func TestS3RoundTripAndReindex(t *testing.T) {
 	if e != nil || len(rows) != 1 || len(rows[0].Locations) != 2 {
 		t.Fatal("S3 copies not merged", e)
 	}
+	body := `{"ids":["` + copied.ID + `"]}`
+	w := managementRequest(s, "DELETE", "libraries/"+l.ID+"/files", body)
+	if w.Code != 200 {
+		t.Fatal("S3 bulk deletion failed", w.Code, w.Body.String())
+	}
+	if _, _, e = s.store.location(copied.ID); e == nil {
+		t.Fatal("deleted S3 copy remained indexed")
+	}
+	if _, _, e = s.store.location(loc.ID); e != nil {
+		t.Fatal("S3 deletion removed local copy", e)
+	}
+	if e = s.reindex(ctx, l); e != nil {
+		t.Fatal("S3 reindex after delete failed", e)
+	}
+	if _, _, e = s.store.location(copied.ID); e == nil {
+		t.Fatal("deleted S3 manifest resurrected copy")
+	}
 }

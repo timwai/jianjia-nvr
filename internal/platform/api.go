@@ -14,6 +14,26 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		p = p[i+len("/api/platform/"):]
 	}
 	parts := strings.Split(strings.Trim(p, "/"), "/")
+	if len(parts) == 3 && parts[0] == "channels" && parts[2] == "privacy" {
+		s.cameraPrivacyAPI(w, r, parts[1])
+		return
+	}
+	if s.managementAPI(w, r, parts) {
+		return
+	}
+	if len(parts) == 3 && parts[0] == "channels" && parts[2] == "connection" && r.Method == "GET" {
+		c, ok := s.channel(parts[1])
+		if !ok {
+			bad(w, 404, "摄像头不存在")
+			return
+		}
+		if !permitted(s.currentUser(r), c.ID) {
+			bad(w, 403, "无权观看此摄像头")
+			return
+		}
+		jsonResponse(w, map[string]any{"streams": connectionOrder(c)})
+		return
+	}
 	if len(parts) == 3 && parts[0] == "channels" && (parts[2] == "controls" || parts[2] == "presets") {
 		s.cameraControlAPI(w, r, parts[1], parts[2])
 		return
@@ -188,6 +208,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "POST" && len(parts) == 3 && parts[0] == "jobs" && parts[2] == "retry" {
+		s.jobQueueMu.Lock()
+		defer s.jobQueueMu.Unlock()
 		var j Job
 		if s.store.get("jobs", parts[1], &j) != nil {
 			bad(w, 404, "任务不存在")
@@ -227,9 +249,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		}
 		p.ID = channel.ID
 		if p.Stream == "" {
-			p.Stream = channel.Stream
+			p.Stream = "auto"
 		}
-		found := false
+		found := p.Stream == "auto"
 		for _, stream := range channel.Alternatives {
 			if stream == p.Stream {
 				found = true
@@ -321,6 +343,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if parts[0] == "backup-policies" {
+		s.backupMu.Lock()
+		defer s.backupMu.Unlock()
 		if (r.Method == "POST" && len(parts) == 1) || (r.Method == "PUT" && len(parts) == 2) {
 			var b BackupPolicy
 			if body(r, &b) != nil {

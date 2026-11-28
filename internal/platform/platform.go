@@ -57,6 +57,9 @@ type Server struct {
 	runDone           map[string]chan struct{}
 	jobsMu            sync.Mutex
 	activeJobs        map[string]bool
+	jobCancels        map[string]context.CancelFunc
+	jobDone           map[string]chan struct{}
+	artifactMu        sync.RWMutex
 	healthMu          sync.Mutex
 	health            map[string]Health
 	wg                sync.WaitGroup
@@ -64,6 +67,7 @@ type Server struct {
 	alertMu           sync.Mutex
 	cacheMu           sync.Mutex
 	jobQueueMu        sync.Mutex
+	backupMu          sync.Mutex
 	jobWake           chan struct{}
 	controlMu         sync.RWMutex
 	unobserve         func()
@@ -109,6 +113,7 @@ func Init() {
 	api.HandleFunc("api/platform/", s.serve)
 	stored, _ := readAll[Channel](s.store, "restored_channels")
 	s.restoreChannels(stored)
+	s.applyDeviceOverrides()
 	sub, _ := fs.Sub(ui, "ui")
 	files := http.FileServer(http.FS(sub))
 	api.HandleFunc("platform/", func(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +175,8 @@ func NewServer(cfg Config, channels []Channel) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{cfg: cfg, store: st, ctx: ctx, cancel: cancel, channels: channels, runs: map[string]context.CancelFunc{}, runDone: map[string]chan struct{}{}, activeJobs: map[string]bool{}, health: map[string]Health{}, jobWake: make(chan struct{}, 1)}
 	s.cameraBackend = xiaomiCameraBackend{}
+	s.jobCancels = map[string]context.CancelFunc{}
+	s.jobDone = map[string]chan struct{}{}
 	s.configuredSources = map[string]bool{}
 	s.managedSources = map[string][]string{}
 	for _, c := range channels {
@@ -229,6 +236,7 @@ func NewServer(cfg Config, channels []Channel) (*Server, error) {
 		s.health[c.ID] = h
 		_ = st.put("channels", c.ID, c)
 	}
+	s.applyDeviceOverrides()
 	return s, nil
 }
 func (s *Server) Close() error {
@@ -389,9 +397,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !strings.HasSuffix(r.URL.Path, "/recovery/apply") {
+	if !strings.HasSuffix(r.URL.Path, "/recovery/apply") && !strings.Contains(r.URL.Path, "/api/platform/devices/") {
 		s.controlMu.RLock()
 		defer s.controlMu.RUnlock()
+	}
+	if (r.Method == "GET" || r.Method == "HEAD") && (strings.Contains(r.URL.Path, "/media/") || strings.HasSuffix(r.URL.Path, "/file") || strings.Contains(r.URL.Path, "/hls/")) {
+		s.artifactMu.RLock()
+		defer s.artifactMu.RUnlock()
 	}
 	// The identity gate runs before routing. Reject cross-site mutations on loopback too.
 	if r.Method != "GET" && r.Method != "HEAD" {

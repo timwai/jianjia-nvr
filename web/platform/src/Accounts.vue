@@ -9,6 +9,7 @@ import {
 } from "vue";
 import { request, type LocalUser } from "./api";
 import Icon from "./Icon.vue";
+import DeviceManager from "./DeviceManager.vue";
 const props = defineProps<{
   user: LocalUser;
   channels: Record<string, any>[];
@@ -244,7 +245,8 @@ async function importDevices() {
       { dids: selectedDevices.value },
     );
     close();
-    notice.value = "摄像头已导入，录像默认暂停，可在设置中选择连接和存储库。";
+    notice.value =
+      "摄像头已导入，录像默认暂停，连接将自动匹配，可在设置中选择录像库并开启录像。";
   });
 }
 onMounted(() => act(async () => {}));
@@ -324,6 +326,7 @@ onBeforeUnmount(() => {
       </div>
     </article>
   </section>
+  <DeviceManager :channels="channels" @changed="emit('changed')" />
   <div class="section-heading">
     <h2>
       本机管理账号 <span class="badge neutral">{{ users.length }}</span>

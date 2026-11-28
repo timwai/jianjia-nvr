@@ -21,6 +21,14 @@ func replayMode(j Job) string {
 }
 
 func (s *Server) publicJob(j Job) Job {
+	if j.State == "cancelled" {
+		s.jobsMu.Lock()
+		active := s.activeJobs[j.ID]
+		s.jobsMu.Unlock()
+		if active {
+			j.State = "stopping"
+		}
+	}
 	if j.PlaybackMode == "stream" && (j.State == "running" || j.State == "completed") {
 		j.Ready = s.replayReady(j)
 	}
@@ -53,7 +61,7 @@ func (s *Server) makeStreamingReplay(ctx context.Context, j *Job, seg Segment, d
 	}
 	playlist := filepath.Join(dir, "index.m3u8")
 	j.Artifact = playlist
-	_ = s.store.put("jobs", j.ID, j)
+	s.progress(j, j.Progress)
 	duration := seg.End.Sub(start)
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
 		"-ss", fmt.Sprintf("%.6f", start.Sub(seg.Start).Seconds()), "-threads", "2", "-i", name,

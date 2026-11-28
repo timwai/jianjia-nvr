@@ -19,16 +19,17 @@ import (
 )
 
 type recoveryBundle struct {
-	Version          int            `json:"version"`
-	Created          time.Time      `json:"created"`
-	Libraries        []Library      `json:"libraries"`
-	Channels         []Channel      `json:"channels"`
-	Policies         []Policy       `json:"policies"`
-	BackupPolicies   []BackupPolicy `json:"backup_policies"`
-	Settings         Settings       `json:"settings"`
-	Segments         []Segment      `json:"segments"`
-	ExpectedRevision string         `json:"expected_revision,omitempty"`
-	Bookmarks        []Bookmark     `json:"bookmarks"`
+	Version          int              `json:"version"`
+	Created          time.Time        `json:"created"`
+	Libraries        []Library        `json:"libraries"`
+	Channels         []Channel        `json:"channels"`
+	Policies         []Policy         `json:"policies"`
+	BackupPolicies   []BackupPolicy   `json:"backup_policies"`
+	Settings         Settings         `json:"settings"`
+	Segments         []Segment        `json:"segments"`
+	ExpectedRevision string           `json:"expected_revision,omitempty"`
+	Bookmarks        []Bookmark       `json:"bookmarks"`
+	DeviceOverrides  []deviceOverride `json:"device_overrides,omitempty"`
 }
 type recoveryPreview struct {
 	ID             string    `json:"id"`
@@ -44,6 +45,9 @@ type recoveryPreview struct {
 func bundleFromStore(st *Store) (recoveryBundle, error) {
 	b := recoveryBundle{Version: 1, Created: time.Now().UTC()}
 	var e error
+	if b.DeviceOverrides, e = readAll[deviceOverride](st, "device_overrides"); e != nil {
+		return b, e
+	}
 	if b.Libraries, e = readAll[Library](st, "libraries"); e != nil {
 		return b, e
 	}
@@ -332,17 +336,24 @@ func (s *Server) stageRecovery(reader io.Reader) (recoveryPreview, error) {
 	return preview, nil
 }
 func validateBundle(b recoveryBundle) error {
-	if b.Version != 1 || len(b.Libraries) > 100 || len(b.Channels) > 10000 || len(b.Segments) > 1000000 {
+	if b.Version != 1 || len(b.Libraries) > 100 || len(b.Channels) > 10000 || len(b.DeviceOverrides) > 10000 || len(b.Segments) > 1000000 {
 		return errors.New("恢复清单规模或版本无效")
 	}
 	libs := map[string]bool{}
+	devices := map[string]bool{}
+	for _, v := range b.DeviceOverrides {
+		if validateID(v.ID) != nil || devices[v.ID] || len([]rune(v.Name)) > 80 {
+			return errors.New("恢复包中的设备管理设置无效")
+		}
+		devices[v.ID] = true
+	}
 	for _, mark := range b.Bookmarks {
 		if validateID(mark.ID) != nil || validateID(mark.ChannelID) != nil || strings.TrimSpace(mark.Title) == "" || len(mark.Title) > 200 || !mark.End.After(mark.Start) {
 			return errors.New("恢复包中的录像标记无效")
 		}
 	}
 	for _, c := range b.Channels {
-		if validateID(c.ID) != nil || len(c.Name) > 200 {
+		if validateID(c.ID) != nil || len([]rune(c.Name)) > 200 {
 			return errors.New("恢复包中的摄像头无效")
 		}
 		for _, source := range c.Sources {
@@ -473,7 +484,7 @@ func (s *Server) applyRecovery(id string) (string, error) {
 		return "", e
 	}
 	defer tx.Rollback()
-	for _, q := range []string{"DELETE FROM locations", "DELETE FROM segments", "DELETE FROM records WHERE kind IN ('libraries','policies','backup_policies','settings','bookmarks','restored_channels','channels')"} {
+	for _, q := range []string{"DELETE FROM locations", "DELETE FROM segments", "DELETE FROM records WHERE kind IN ('libraries','policies','backup_policies','settings','bookmarks','restored_channels','channels','device_overrides')"} {
 		if _, e = tx.Exec(q); e != nil {
 			return "", e
 		}
@@ -485,6 +496,11 @@ func (s *Server) applyRecovery(id string) (string, error) {
 		}
 		_, e = tx.Exec("INSERT INTO records(kind,id,data) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data", kind, id, raw)
 		return e
+	}
+	for _, v := range b.DeviceOverrides {
+		if e = put("device_overrides", v.ID, v); e != nil {
+			return "", e
+		}
 	}
 	for _, l := range b.Libraries {
 		l.State = "unchecked"
@@ -598,6 +614,7 @@ func (s *Server) configRevision() string {
 	}
 	policies, _ := readAll[Policy](s.store, "policies")
 	channels, _ := readAll[Channel](s.store, "channels")
+	devices, _ := readAll[deviceOverride](s.store, "device_overrides")
 	backups, _ := readAll[BackupPolicy](s.store, "backup_policies")
 	for i := range backups {
 		backups[i].LastRun = time.Time{}
@@ -608,7 +625,8 @@ func (s *Server) configRevision() string {
 		Backups   []BackupPolicy
 		Settings  Settings
 		Channels  []Channel
-	}{libs, policies, backups, s.settings(), channels})
+		Devices   []deviceOverride
+	}{libs, policies, backups, s.settings(), channels, devices})
 	return stable(string(b))
 }
 func sourceURL(v SourceConfig) string {
@@ -658,7 +676,8 @@ func (s *Server) restoreChannels(channels []Channel) {
 			changed = true
 		}
 	}
-	if !changed {
+	if !changed && len(channels) == 0 {
+		s.applyDeviceOverrides()
 		return
 	}
 	s.channels = discoverChannels()
@@ -679,6 +698,7 @@ func (s *Server) restoreChannels(channels []Channel) {
 		s.healthMu.Unlock()
 		_ = s.store.put("channels", c.ID, c)
 	}
+	s.applyDeviceOverrides()
 }
 func (s *Server) serveArtifact(w http.ResponseWriter, r *http.Request, id string) {
 	var j Job

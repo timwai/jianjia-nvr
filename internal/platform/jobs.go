@@ -70,6 +70,8 @@ func (s *Server) wakeJobs() {
 	}
 }
 func (s *Server) runJobs() {
+	s.jobQueueMu.Lock()
+	defer s.jobQueueMu.Unlock()
 	jobs, e := readAll[Job](s.store, "jobs")
 	if e != nil {
 		return
@@ -89,20 +91,50 @@ func (s *Server) runJobs() {
 			continue
 		}
 		s.activeJobs[j.ID] = true
+		ctx, cancel := context.WithTimeout(s.ctx, 30*time.Minute)
+		done := make(chan struct{})
+		s.jobCancels[j.ID] = cancel
+		s.jobDone[j.ID] = done
+		j.State = "running"
+		j.Attempt++
+		j.Updated = time.Now().UTC()
+		if err := s.store.put("jobs", j.ID, j); err != nil {
+			cancel()
+			delete(s.activeJobs, j.ID)
+			delete(s.jobCancels, j.ID)
+			delete(s.jobDone, j.ID)
+			close(done)
+			s.jobsMu.Unlock()
+			continue
+		}
 		s.jobsMu.Unlock()
 		s.wg.Add(1)
 		go func(j Job) {
 			defer s.wg.Done()
-			defer func() { s.jobsMu.Lock(); delete(s.activeJobs, j.ID); s.jobsMu.Unlock(); s.wakeJobs() }()
-			j.State = "running"
-			j.Attempt++
-			j.Updated = time.Now().UTC()
-			_ = s.store.put("jobs", j.ID, j)
-			ctx, cancel := context.WithTimeout(s.ctx, 30*time.Minute)
+			defer func() {
+				s.jobsMu.Lock()
+				delete(s.activeJobs, j.ID)
+				delete(s.jobCancels, j.ID)
+				delete(s.jobDone, j.ID)
+				close(done)
+				s.jobsMu.Unlock()
+				s.wakeJobs()
+			}()
 			defer cancel()
+			if j.Kind != "ingest" {
+				s.artifactMu.RLock()
+				defer s.artifactMu.RUnlock()
+			}
 			e := s.executeJob(ctx, &j)
+			s.jobQueueMu.Lock()
+			defer s.jobQueueMu.Unlock()
+			var latest Job
+			_ = s.store.get("jobs", j.ID, &latest)
 			j.Updated = time.Now().UTC()
-			if e != nil {
+			if latest.State == "cancelled" {
+				j.State = "cancelled"
+				j.Error = "已由用户停止，已完成的备份副本保留"
+			} else if e != nil {
 				j.State = "failed"
 				if s.ctx.Err() != nil {
 					j.State = "interrupted"
@@ -149,6 +181,12 @@ func jobName(kind string) string {
 	return "任务"
 }
 func (s *Server) progress(j *Job, n int) {
+	s.jobQueueMu.Lock()
+	defer s.jobQueueMu.Unlock()
+	var latest Job
+	if s.store.get("jobs", j.ID, &latest) == nil && latest.State == "cancelled" {
+		return
+	}
 	j.Progress = n
 	j.Updated = time.Now().UTC()
 	_ = s.store.put("jobs", j.ID, j)

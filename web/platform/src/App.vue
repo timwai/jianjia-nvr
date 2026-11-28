@@ -13,6 +13,10 @@ import CameraControls from "./CameraControls.vue";
 import Accounts from "./Accounts.vue";
 import ThemeButton from "./ThemeButton.vue";
 import Icon from "./Icon.vue";
+import ConfirmAction from "./ConfirmAction.vue";
+import TaskHistory from "./TaskHistory.vue";
+import CacheManager from "./CacheManager.vue";
+import LibraryFiles from "./LibraryFiles.vue";
 import { API, request, type LocalUser } from "./api";
 const props = defineProps<{ user: LocalUser }>();
 defineEmits<{ logout: [] }>();
@@ -24,7 +28,8 @@ const allTabs = [
   ["live", "实时画面", "live"],
   ["recordings", "录像回放", "recordings"],
   ["libraries", "录像库", "libraries"],
-  ["backups", "备份任务", "backups"],
+  ["backups", "备份策略", "backups"],
+  ["tasks", "任务记录", "archive"],
   ["accounts", "账号管理", "accounts"],
   ["settings", "设置", "settings"],
 ];
@@ -52,7 +57,8 @@ const titles: Item = {
   live: ["实时画面", "选择画面开始观看，可同时查看双镜头。"],
   recordings: ["录像回放", "时间轴合并所有录像库中的副本。"],
   libraries: ["录像库", "管理本地、挂载目录、外置存储与对象存储。"],
-  backups: ["备份任务", "归档录像副本，保留配置与时间轴索引。"],
+  backups: ["备份策略", "配置自动备份，保留录像副本、配置与时间轴索引。"],
+  tasks: ["任务记录", "分类查看任务进展，停止任务或清理历史记录。"],
   settings: ["系统设置", "配置摄像头录像、告警静默与索引恢复。"],
   accounts: ["账号与访问", "管理小米接入授权和本机用户权限。"],
 };
@@ -110,6 +116,7 @@ const rangeStart = ref(""),
 const locateTime = ref(""),
   requestedSeek = ref(0),
   bookmarkTitle = ref("");
+const fileLibrary = ref<Item>();
 const modal = ref(""),
   form = reactive<Item>({});
 const recovery = ref<Item>(),
@@ -151,13 +158,13 @@ const libraryName = (id: string) =>
   data.value.libraries.find((l: Item) => l.id === id)?.name || "全部录像库";
 const health = (id: string) =>
   data.value.health.find((h: Item) => h.id === id) || {};
-const connection = (c: Item) => c.routes?.[policy(c.id).stream] || c.transport;
+const connection = (c: Item) => c.routes?.[health(c.id).stream] || c.transport;
 const policy = (id: string) =>
   data.value.policies.find((p: Item) => p.id === id) || {
     id,
     enabled: false,
     library_id: data.value.settings.default_library,
-    stream: data.value.channels.find((c: Item) => c.id === id)?.stream,
+    stream: "auto",
   };
 const fmt = (date?: string, full = false) =>
   !date || date.startsWith("0001")
@@ -199,6 +206,8 @@ const names: Item = {
   completed: "已完成",
   failed: "失败",
   interrupted: "已中断",
+  cancelled: "已停止",
+  stopping: "正在停止",
   expired: "已过期",
   active: "待处理",
   notice: "提示",
@@ -214,21 +223,35 @@ const names: Item = {
 const label = (s: string) => names[s] || s;
 const badgeTone = (s?: string) => {
   if (
-    ["recording", "receiving", "ready", "completed", "passed", "recovered"].includes(
-      s || "",
-    )
+    [
+      "recording",
+      "receiving",
+      "ready",
+      "completed",
+      "passed",
+      "recovered",
+    ].includes(s || "")
   )
     return "green";
   if (
-    ["stalled", "auth_required", "needs_relink", "interrupted", "notice", "running"].includes(
-      s || "",
-    )
+    [
+      "stalled",
+      "auth_required",
+      "needs_relink",
+      "interrupted",
+      "notice",
+      "running",
+    ].includes(s || "")
   )
     return "amber";
   if (
-    ["unavailable", "storage_unavailable", "failed", "problem", "active"].includes(
-      s || "",
-    )
+    [
+      "unavailable",
+      "storage_unavailable",
+      "failed",
+      "problem",
+      "active",
+    ].includes(s || "")
   )
     return "red";
   return "neutral";
@@ -405,6 +428,7 @@ async function savePolicy(c: Item, changes: Item) {
     await api("channels/" + c.id + "/recording", "PUT", {
       ...policy(c.id),
       ...changes,
+      stream: "auto",
     });
     notice.value = changes.enabled === false ? "录像已暂停" : "录像策略已保存";
   });
@@ -947,7 +971,11 @@ onBeforeUnmount(() => {
               管理录像策略
             </button>
           </div>
-          <div v-if="!data.channels.length" class="empty panel" style="margin-bottom: 28px">
+          <div
+            v-if="!data.channels.length"
+            class="empty panel"
+            style="margin-bottom: 28px"
+          >
             <span class="large-clock"><Icon name="live" /></span>
             还没有已导入的摄像头
             <p>授权小米账号后，选择需要接入的摄像头即可开始观看与录像。</p>
@@ -986,8 +1014,7 @@ onBeforeUnmount(() => {
                   policy(c.id).enabled
                     ? libraryName(policy(c.id).library_id)
                     : "尚未启用录像"
-                }}</span
-                ><button
+                }}</span><button
                   class="text-button"
                   @click="
                     selectedChannel = c.id;
@@ -1012,8 +1039,9 @@ onBeforeUnmount(() => {
               </div>
               <div v-for="j in jobs.slice(0, 4)" :key="j.id" class="list-row">
                 <div>
-                  <strong>{{ jobNames[j.kind] }}</strong
-                  ><small>{{ fmt(j.created, true) }}</small>
+                  <strong>{{ jobNames[j.kind] }}</strong><small>{{
+                    fmt(j.created, true)
+                  }}</small>
                 </div>
                 <span :class="['badge', badgeTone(j.state)]">{{
                   label(j.state)
@@ -1028,7 +1056,8 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <div v-if="!activeAlerts.length" class="empty compact">
-                <span class="check-circle"><Icon name="check" /></span>目前没有未恢复的异常
+                <span class="check-circle"><Icon name="check" /></span
+                >目前没有未恢复的异常
               </div>
               <div
                 v-for="a in activeAlerts.slice(0, 3)"
@@ -1037,8 +1066,7 @@ onBeforeUnmount(() => {
               >
                 <span class="warning-mark"><Icon name="alertTriangle" /></span>
                 <div>
-                  <strong>{{ a.message }}</strong
-                  ><small
+                  <strong>{{ a.message }}</strong><small
                     >{{ fmt(a.last, true) }} · 已合并 {{ a.count }} 次</small
                   >
                 </div>
@@ -1065,15 +1093,12 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <span class="muted"
-                >已打开 {{ activeWatching.length }} / {{ data.channels.length }} ·
-                默认静音</span
+                >已打开 {{ activeWatching.length }} /
+                {{ data.channels.length }} · 默认静音</span
               >
             </div>
             <div class="live-toolbar-actions">
-              <button
-                v-if="activeWatching.length"
-                @click="watching = []"
-              >
+              <button v-if="activeWatching.length" @click="watching = []">
                 关闭全部
               </button>
               <button
@@ -1120,10 +1145,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <div class="live-screen">
-                <Player
-                  v-if="watching.includes(c.id)"
-                  :stream="policy(c.id).stream || c.stream"
-                /><button
+                <Player v-if="watching.includes(c.id)" :channel="c.id" /><button
                   v-else
                   class="screen-button"
                   @click="toggleWatch(c.id)"
@@ -1133,10 +1155,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <CameraControls
-                v-if="
-                  isAdmin &&
-                  watching.includes(c.id)
-                "
+                v-if="isAdmin && watching.includes(c.id)"
                 :channel="c.id"
               />
               <div class="live-footer">
@@ -1225,8 +1244,7 @@ onBeforeUnmount(() => {
                 <p>支持原画时直接播放，仅在浏览器需要时转换格式。</p>
                 <div
                   v-if="
-                    activeSegment &&
-                    (!replayPending || replayMode === 'native')
+                    activeSegment && (!replayPending || replayMode === 'native')
                   "
                   class="replay-actions"
                 >
@@ -1259,8 +1277,7 @@ onBeforeUnmount(() => {
                   activeSegment
                     ? channelName(activeSegment.channel_id)
                     : "录像回放"
-                }}</strong
-                ><span>{{
+                }}</strong><span>{{
                   activeSegment
                     ? fmt(activeSegment.start, true) +
                       " — " +
@@ -1428,8 +1445,7 @@ onBeforeUnmount(() => {
               class="list-row"
             >
               <div>
-                <strong>{{ mark.title }}</strong
-                ><small
+                <strong>{{ mark.title }}</strong><small
                   >{{ channelName(mark.channel_id) }} ·
                   {{ fmt(mark.start, true) }} — {{ fmt(mark.end) }}</small
                 >
@@ -1566,8 +1582,7 @@ onBeforeUnmount(() => {
                   : l.path || "等待重新关联目录"
               }}</code>
               <div class="capacity-label">
-                <strong>{{ bytes(l.used_bytes) }}</strong
-                ><span>{{
+                <strong>{{ bytes(l.used_bytes) }}</strong><span>{{
                   l.quota_bytes ? "配额 " + bytes(l.quota_bytes) : "未设置配额"
                 }}</span>
               </div>
@@ -1593,6 +1608,7 @@ onBeforeUnmount(() => {
                 ><span>SHA-256 校验</span>
               </div>
               <div class="card-actions">
+                <button @click="fileLibrary = l">管理文件</button>
                 <button
                   :disabled="!!busy"
                   @click="
@@ -1653,16 +1669,14 @@ onBeforeUnmount(() => {
               :key="b.id"
             >
               <div>
-                <strong>{{ b.name }}</strong
-                ><small
+                <strong>{{ b.name }}</strong><small
                   >{{ libraryName(b.source) }} → {{ libraryName(b.target) }} ·
                   每 {{ b.interval_hours }} 小时</small
                 ><small>上次调度：{{ fmt(b.last_run, true) }}</small>
               </div>
               <span :class="['badge', b.enabled ? 'green' : 'neutral']">{{
                 b.enabled ? "自动运行" : "已暂停"
-              }}</span
-              ><button
+              }}</span><button
                 :disabled="!!busy"
                 @click="
                   submitJob('copy', {
@@ -1686,66 +1700,31 @@ onBeforeUnmount(() => {
               >
                 {{ b.enabled ? "暂停" : "启用" }}
               </button>
-            </div>
-          </section>
-          <div class="section-heading">
-            <h2>任务记录</h2>
-            <span class="muted">失败的任务保留错误原因，可手动重试</span>
-          </div>
-          <section class="panel">
-            <div v-if="!jobs.length" class="empty">还没有任务记录</div>
-            <div class="job-row" v-for="j in jobs.slice(0, 100)" :key="j.id">
-              <div class="job-icon">
-                <Icon
-                  :name="
-                    j.kind === 'snapshot'
-                      ? 'archive'
-                      : j.kind === 'copy'
-                        ? 'backups'
-                        : 'recordings'
-                  "
-                />
-              </div>
-              <div class="job-description">
-                <strong>{{ jobNames[j.kind] }}</strong
-                ><small
-                  >{{ j.channel_id ? channelName(j.channel_id) + " · " : ""
-                  }}{{ fmt(j.created, true)
-                  }}{{ j.target ? " · " + libraryName(j.target) : "" }}</small
-                >
-                <p v-if="j.error" class="error-text">{{ j.error }}</p>
-              </div>
-              <div class="job-progress" v-if="j.state === 'running'">
-                <span :style="{ width: j.progress + '%' }"></span>
-              </div>
-              <span :class="['badge', badgeTone(j.state)]"
-                >{{ label(j.state)
-                }}{{
-                  j.state === "running" ? " " + j.progress + "%" : ""
-                }}</span
-              ><button
-                v-if="['failed', 'interrupted'].includes(j.state)"
+              <ConfirmAction
+                label="删除策略"
+                :title="'删除备份策略「' + b.name + '」？'"
+                message="删除后不再自动调度，已有备份副本与任务记录保留。正在运行的任务可在任务记录中停止。"
                 :disabled="!!busy"
-                @click="
-                  act('retry', async () => {
-                    await api('jobs/' + j.id + '/retry', 'POST', {});
+                @confirm="
+                  act('backup-delete', async () => {
+                    await api('backup-policies/' + b.id, 'DELETE');
+                    notice = '备份策略已删除';
                   })
                 "
-              >
-                重试</button
-              ><a
-                v-if="
-                  (j.state === 'completed' ||
-                    (j.kind === 'snapshot' && j.state === 'failed')) &&
-                  ['snapshot', 'export', 'replay'].includes(j.kind)
-                "
-                :href="API + 'jobs/' + j.id + '/file?download=1'"
-                class="button-link"
-                >下载</a
-              >
+              />
             </div>
           </section>
+          <div class="pagination">
+            <button @click="go('tasks')">查看与管理备份任务</button>
+          </div>
         </template>
+        <template v-else-if="page === 'tasks'"
+          ><TaskHistory
+            :jobs="data.jobs"
+            :channels="data.channels"
+            :libraries="data.libraries"
+            @changed="refresh()"
+        /></template>
 
         <template v-else-if="page === 'accounts'"
           ><Accounts
@@ -1771,8 +1750,7 @@ onBeforeUnmount(() => {
             <div class="record-policy" v-for="c in data.channels" :key="c.id">
               <div>
                 <div class="policy-title">
-                  <strong>{{ c.name }}</strong
-                  ><span
+                  <strong>{{ c.name }}</strong><span
                     :class="[
                       'badge',
                       policy(c.id).enabled ? 'green' : 'neutral',
@@ -1782,21 +1760,13 @@ onBeforeUnmount(() => {
                 </div>
                 <small>{{ c.model }} · 镜头 {{ c.lens }}</small>
               </div>
+              <div class="connection-summary">
+                <small>自动匹配连接</small
+                ><span>{{
+                  connection(c) === "lan" ? "局域网优先 · 中继备用" : "中继连接"
+                }}</span>
+              </div>
               <label
-                >连接<select
-                  :value="policy(c.id).stream"
-                  :disabled="!!busy"
-                  @change="
-                    savePolicy(c, {
-                      stream: ($event.target as HTMLSelectElement).value,
-                    })
-                  "
-                >
-                  <option v-for="stream in c.alternatives" :value="stream">
-                    {{ stream }}
-                  </option>
-                </select></label
-              ><label
                 >录像库<select
                   :value="policy(c.id).library_id"
                   :disabled="!!busy"
@@ -1832,8 +1802,9 @@ onBeforeUnmount(() => {
             </div>
             <div v-for="c in data.channels" :key="c.id" class="health-row">
               <div>
-                <strong>{{ c.name }}</strong
-                ><small>{{ health(c.id).reason }}</small>
+                <strong>{{ c.name }}</strong><small>{{
+                  health(c.id).reason
+                }}</small>
               </div>
               <span :class="['badge', badgeTone(health(c.id).state)]">{{
                 label(health(c.id).state)
@@ -1965,14 +1936,15 @@ onBeforeUnmount(() => {
                   恢复到上一状态
                 </button>
               </div>
-              <hr />
-              <h3>本地暂存</h3>
-              <p>
-                {{ bytes(data.cache_used) }} / {{ bytes(data.cache_bytes)
-                }}<span class="muted"> · 含待归档分片、回放与导出缓存</span>
-              </p>
             </section>
           </div>
+          <CacheManager
+            @changed="
+              recovery = undefined;
+              rollbackID = '';
+              refresh();
+            "
+          />
         </template>
         <footer>
           见家 <span>·</span> 留下影像，也留住安心。<span class="push"
@@ -1982,6 +1954,13 @@ onBeforeUnmount(() => {
       </div>
     </main>
 
+    <LibraryFiles
+      v-if="fileLibrary"
+      :library="fileLibrary"
+      :channels="data.channels"
+      @close="fileLibrary = undefined"
+      @changed="refresh()"
+    />
     <div class="overlay" v-if="modal" @click.self="modal = ''">
       <section
         class="dialog"
@@ -2173,14 +2152,14 @@ onBeforeUnmount(() => {
           />显示已恢复的记录</label
         >
         <div v-if="!visibleAlerts.length" class="empty">
-          <span class="check-circle"><Icon name="check" /></span>目前没有待处理的告警
+          <span class="check-circle"><Icon name="check" /></span
+          >目前没有待处理的告警
         </div>
         <article v-for="a in visibleAlerts" :key="a.id" class="alert-item">
           <div class="section-heading">
             <span :class="['badge', a.state === 'active' ? 'red' : 'green']">{{
               label(a.state)
-            }}</span
-            ><small>{{ fmt(a.last, true) }}</small>
+            }}</span><small>{{ fmt(a.last, true) }}</small>
           </div>
           <h3>{{ a.message }}</h3>
           <p class="muted">
