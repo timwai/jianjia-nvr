@@ -8,30 +8,51 @@ import {
   watch,
 } from "vue";
 import Player from "./Player.vue";
+import Accounts from "./Accounts.vue";
+import ThemeButton from "./ThemeButton.vue";
+import Icon from "./Icon.vue";
+import { API, request, type LocalUser } from "./api";
+const props = defineProps<{ user: LocalUser }>();
+defineEmits<{ logout: [] }>();
+const isAdmin = computed(() => props.user.role === "admin");
+
 type Item = Record<string, any>;
-const tabs = [
-  ["overview", "总览", "⌂"],
-  ["live", "实时画面", "◫"],
-  ["recordings", "录像回放", "◷"],
-  ["libraries", "录像库", "▱"],
-  ["backups", "备份任务", "⇅"],
-  ["settings", "设置", "⚙"],
+const allTabs = [
+  ["overview", "总览", "overview"],
+  ["live", "实时画面", "live"],
+  ["recordings", "录像回放", "recordings"],
+  ["libraries", "录像库", "libraries"],
+  ["backups", "备份任务", "backups"],
+  ["accounts", "账号管理", "accounts"],
+  ["settings", "设置", "settings"],
 ];
+const tabs = computed(() =>
+  isAdmin.value
+    ? allTabs
+    : allTabs.filter(
+        (t) =>
+          t[0] === "live" ||
+          (props.user.role === "member" && t[0] === "recordings"),
+      ),
+);
 function routeFromHash() {
   const name = location.hash.slice(1);
-  return tabs.some((t) => t[0] === name) ? name : "overview";
+  return tabs.value.some((t) => t[0] === name) ? name : tabs.value[0][0];
 }
 const page = ref(routeFromHash());
 function syncRoute() {
   page.value = routeFromHash();
+  if (location.hash.slice(1) !== page.value)
+    history.replaceState(null, "", "#" + page.value);
 }
 const titles: Item = {
-  overview: ["每一刻，都有迹可循。", "查看摄像头、录像和备份的实际状态。"],
-  live: ["家，就在眼前。", "选择画面开始观看，可同时查看双镜头。"],
-  recordings: ["回到想看的那一刻。", "时间轴合并所有录像库中的副本。"],
-  libraries: ["让录像，各得其所。", "管理本地、挂载目录、外置存储与对象存储。"],
-  backups: ["多一份，安心一点。", "归档录像副本，保留配置与时间轴索引。"],
-  settings: ["按你的习惯，安心运行。", "录像策略、告警静默与配置恢复。"],
+  overview: ["运行总览", "查看摄像头、录像和备份的实际状态。"],
+  live: ["实时画面", "选择画面开始观看，可同时查看双镜头。"],
+  recordings: ["录像回放", "时间轴合并所有录像库中的副本。"],
+  libraries: ["录像库", "管理本地、挂载目录、外置存储与对象存储。"],
+  backups: ["备份任务", "归档录像副本，保留配置与时间轴索引。"],
+  settings: ["系统设置", "配置摄像头录像、告警静默与索引恢复。"],
+  accounts: ["账号与访问", "管理小米接入授权和本机用户权限。"],
 };
 const data = ref<Item>({
   channels: [],
@@ -86,20 +107,9 @@ let timer: ReturnType<typeof setInterval>;
 let refreshCount = 0;
 let refreshing = false,
   disposed = false;
-const API = new URL("../api/platform/", location.href).href;
-async function api(path: string, method = "GET", value?: unknown) {
-  const headers: Record<string, string> = {};
-  let body: BodyInit | undefined;
-  if (value instanceof FormData) body = value;
-  else if (value !== undefined) {
-    headers["Content-Type"] = "application/json";
-    body = JSON.stringify(value);
-  }
-  const r = await fetch(API + path, { method, headers, body });
-  const v = await r.json();
-  if (!r.ok) throw new Error(v.error || "请求失败");
-  return v;
-}
+const api = request;
+const serverHost = location.host;
+const liveLayout = ref("grid2");
 async function act(key: string, fn: () => Promise<void>) {
   if (busy.value) return;
   busy.value = key;
@@ -115,8 +125,10 @@ async function act(key: string, fn: () => Promise<void>) {
   }
 }
 function go(value: string) {
+  if (!tabs.value.some((t) => t[0] === value)) return;
   page.value = value;
   location.hash = value;
+  window.scrollTo({ top: 0 });
   error.value = "";
   notice.value = "";
 }
@@ -211,6 +223,16 @@ const jobs = computed(() =>
     (a: Item, b: Item) => +new Date(b.created) - +new Date(a.created),
   ),
 );
+const exportJobs = computed(() =>
+  jobs.value
+    .filter(
+      (j: Item) =>
+        j.kind === "export" &&
+        j.owner === props.user.id &&
+        (!selectedChannel.value || j.channel_id === selectedChannel.value),
+    )
+    .slice(0, 6),
+);
 const deviceCount = computed(
   () => new Set(data.value.channels.map((c: Item) => c.device_id)).size,
 );
@@ -304,6 +326,7 @@ async function refresh() {
   }
 }
 async function loadSegments() {
+  if (props.user.role === "viewer") return;
   const request = ++segmentRequest;
   try {
     const params = new URLSearchParams({
@@ -322,7 +345,7 @@ async function loadSegments() {
   }
 }
 watch([selectedDay, selectedChannel, selectedLibrary], () => {
-  if (!loading.value) loadSegments();
+  if (!loading.value && page.value === "recordings") loadSegments();
 });
 watch(page, (p) => {
   if (p === "recordings") loadSegments();
@@ -504,6 +527,7 @@ function keydown(e: KeyboardEvent) {
   }
 }
 onMounted(async () => {
+  syncRoute();
   window.addEventListener("keydown", keydown);
   window.addEventListener("hashchange", syncRoute);
   await refresh();
@@ -537,7 +561,7 @@ onBeforeUnmount(() => {
           :class="{ selected: page === t[0] }"
           @click="go(t[0])"
         >
-          <span class="nav-icon" aria-hidden="true">{{ t[2] }}</span>{{ t[1]
+          <Icon :name="t[2]" class="nav-icon" />{{ t[1]
           }}<span v-if="t[0] === 'live'" class="nav-count">{{
             data.channels.length
           }}</span>
@@ -545,7 +569,7 @@ onBeforeUnmount(() => {
       </nav>
       <div class="sidebar-foot">
         <span :class="['connection-dot', { offline: !connected }]"></span
-        >{{ connected ? "本地服务已连接" : "正在连接本地服务"
+        >{{ connected ? "本地引擎运行中" : "正在连接本地服务"
         }}<small>录像留在你选择的地方</small>
       </div>
     </aside>
@@ -557,16 +581,40 @@ onBeforeUnmount(() => {
           >{{ tabs.find((t) => t[0] === page)?.[1] }}
         </div>
         <div class="top-actions">
-          <span class="local-pill">本地运行</span
-          ><button
+          <span class="local-pill">{{ serverHost }} · 本地访问</span
+          ><ThemeButton /><button
+            v-if="isAdmin"
             class="icon-button"
             @click="alertOpen = true"
             aria-label="打开告警中心"
           >
-            ♧<span v-if="activeAlerts.length" class="alert-count">{{
-              activeAlerts.length
-            }}</span></button
-          ><span class="avatar">W</span>
+            <Icon name="bell" /><span
+              v-if="activeAlerts.length"
+              class="alert-count"
+              >{{ activeAlerts.length }}</span
+            ></button
+          ><span class="current-user"
+            ><span class="avatar">{{
+              user.display.slice(0, 1).toUpperCase()
+            }}</span
+            ><span
+              >{{ user.display
+              }}<small>{{
+                user.role === "admin"
+                  ? "管理员"
+                  : user.role === "member"
+                    ? "成员"
+                    : "只读"
+              }}</small></span
+            ></span
+          ><button
+            class="icon-button"
+            aria-label="退出登录"
+            title="退出登录"
+            @click="$emit('logout')"
+          >
+            <Icon name="logout" />
+          </button>
         </div>
       </header>
       <div class="content">
@@ -617,7 +665,7 @@ onBeforeUnmount(() => {
         <template v-else-if="page === 'overview'">
           <section class="stat-grid" aria-label="运行概况">
             <article class="stat">
-              <span>已接入设备</span
+              <Icon class="stat-icon" name="live" /><span>已接入设备</span
               ><strong
                 >{{ deviceCount
                 }}<small>台 / {{ data.channels.length }} 个通道</small></strong
@@ -625,16 +673,21 @@ onBeforeUnmount(() => {
               <p>双镜头分别管理，共用设备</p>
             </article>
             <article class="stat">
-              <span>正在接收媒体</span
-              ><strong>{{ mediaCount }}<small>个通道</small></strong>
-              <p>{{ recordingCount }} 个通道已启用录像</p>
+              <Icon class="stat-icon" name="shieldCheck" /><span>正在录像</span
+              ><strong
+                >{{ recordingCount
+                }}<small>/ {{ data.channels.length }} 通道</small></strong
+              >
+              <p>{{ mediaCount }} 个通道正在接收画面</p>
             </article>
             <article class="stat">
-              <span>录像占用</span><strong>{{ bytes(usedBytes) }}</strong>
+              <Icon class="stat-icon" name="libraries" /><span>录像占用</span
+              ><strong>{{ bytes(usedBytes) }}</strong>
               <p>分布在 {{ data.libraries.length }} 个录像库</p>
             </article>
             <article class="stat">
-              <span>需要关注</span
+              <Icon class="stat-icon" name="alertTriangle" /><span
+                >需要关注</span
               ><strong :class="{ warn: activeAlerts.length }"
                 >{{ activeAlerts.length }}<small>项异常</small></strong
               ><button class="text-button" @click="alertOpen = true">
@@ -643,7 +696,10 @@ onBeforeUnmount(() => {
             </article>
           </section>
           <div class="section-heading">
-            <h2>摄像头</h2>
+            <h2>
+              摄像头通道
+              <span class="badge neutral">{{ data.channels.length }}</span>
+            </h2>
             <button class="text-button" @click="go('settings')">
               管理录像策略
             </button>
@@ -659,11 +715,8 @@ onBeforeUnmount(() => {
                 @click="watchDevice(c.device_id)"
                 :aria-label="'查看 ' + c.name + ' 实时画面'"
               >
-                <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
-                  <rect x="7" y="11" width="29" height="25" rx="7" />
-                  <path d="m36 19 7-4v18l-7-4" />
-                  <circle cx="22" cy="23" r="6" /></svg
-                ><span>查看实时画面</span
+                <span class="preview-reticle"><Icon name="play" /></span
+                ><span class="preview-caption">查看实时画面</span
                 ><span class="lens-tag">镜头 {{ c.lens }}</span>
               </button>
               <div class="camera-info">
@@ -757,7 +810,25 @@ onBeforeUnmount(() => {
               关闭全部画面</button
             ><span class="muted push">画面默认静音，可在播放器中开启声音</span>
           </div>
-          <section class="live-grid">
+          <div class="live-toolbar">
+            <div class="layout-switch" role="group" aria-label="画面布局">
+              <button
+                v-for="layout in [
+                  ['grid1', '单画面'],
+                  ['grid2', '双列'],
+                  ['grid3', '三列'],
+                ]"
+                :class="{ selected: liveLayout === layout[0] }"
+                @click="liveLayout = layout[0]"
+              >
+                {{ layout[1] }}
+              </button>
+            </div>
+            <button @click="watching = data.channels.map((c: Item) => c.id)">
+              <Icon name="play" />打开全部画面
+            </button>
+          </div>
+          <section :class="['live-grid', liveLayout]">
             <article
               class="panel live-card"
               v-for="c in data.channels"
@@ -781,7 +852,8 @@ onBeforeUnmount(() => {
                   class="screen-button"
                   @click="toggleWatch(c.id)"
                 >
-                  <span class="play-symbol">▷</span>点击打开实时画面
+                  <span class="play-symbol"><Icon name="play" /></span
+                  >点击打开实时画面
                 </button>
               </div>
               <div class="live-footer">
@@ -799,6 +871,7 @@ onBeforeUnmount(() => {
                 >
                   同时打开双镜头</button
                 ><button
+                  v-if="user.role !== 'viewer'"
                   class="text-button"
                   @click="
                     selectedChannel = c.id;
@@ -968,6 +1041,31 @@ onBeforeUnmount(() => {
               标记此时段
             </button>
           </section>
+          <section v-if="exportJobs.length" class="panel padded export-results">
+            <div class="section-heading">
+              <h2>我的导出文件</h2>
+              <span class="muted">显示最近 6 项</span>
+            </div>
+            <div v-for="j in exportJobs" :key="j.id" class="list-row">
+              <div>
+                <strong
+                  >{{ channelName(j.channel_id) }} · {{ fmt(j.start) }} —
+                  {{ fmt(j.end) }}</strong
+                ><small>{{ j.error || label(j.state) }}</small>
+              </div>
+              <a
+                v-if="j.state === 'completed'"
+                class="button-link"
+                :href="API + 'jobs/' + j.id + '/file'"
+                ><Icon name="download" />下载 MP4</a
+              >
+              <span
+                v-else
+                :class="['badge', j.state === 'failed' ? 'red' : 'neutral']"
+                >{{ label(j.state) }}</span
+              >
+            </div>
+          </section>
           <section
             v-if="data.bookmarks?.length"
             class="panel padded"
@@ -1020,7 +1118,8 @@ onBeforeUnmount(() => {
               <span class="muted">副本合并显示</span>
             </div>
             <div v-if="!segments.length" class="empty">
-              <span class="large-clock">◷</span>这一天还没有录像
+              <span class="large-clock"><Icon name="recordings" /></span
+              >这一天还没有录像
               <p>在「设置」中启用摄像头录像，完成的分片会出现在这里。</p>
             </div>
             <div
@@ -1078,9 +1177,16 @@ onBeforeUnmount(() => {
               :key="l.id"
             >
               <div class="section-heading">
-                <span class="storage-icon">{{
-                  l.type === "s3" ? "☁" : "▱"
-                }}</span><span
+                <span class="storage-icon"
+                  ><Icon
+                    :name="
+                      l.type === 's3'
+                        ? 'cloud'
+                        : l.type === 'mount'
+                          ? 'folderNetwork'
+                          : 'hardDrive'
+                    " /></span
+                ><span
                   :class="[
                     'badge',
                     l.state === 'ready'
@@ -1286,6 +1392,13 @@ onBeforeUnmount(() => {
             </div>
           </section>
         </template>
+
+        <template v-else-if="page === 'accounts'"
+          ><Accounts
+            :user="user"
+            :channels="data.channels"
+            @changed="refresh()"
+        /></template>
 
         <template v-else-if="page === 'settings'">
           <section class="panel">

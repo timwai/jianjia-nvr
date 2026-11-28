@@ -110,6 +110,7 @@ type Alert struct {
 	SilencedUntil *time.Time `json:"silenced_until,omitempty"`
 }
 type Job struct {
+	Owner     string    `json:"owner,omitempty"`
 	ID        string    `json:"id"`
 	Kind      string    `json:"kind"`
 	State     string    `json:"state"`

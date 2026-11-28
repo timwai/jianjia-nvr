@@ -168,9 +168,15 @@ func asyncHandler(tr *ws.Transport, msg *ws.Message) (err error) {
 	defer sendAnswer.Done(nil)
 
 	conn := webrtc.NewConn(pc)
+	defer func() {
+		if err != nil {
+			_ = conn.Close()
+		}
+	}()
 	conn.Mode = mode
 	conn.Protocol = "ws"
 	conn.UserAgent = tr.Request.UserAgent()
+
 	conn.Listen(func(msg any) {
 		switch msg := msg.(type) {
 		case pion.PeerConnectionState:
@@ -195,6 +201,8 @@ func asyncHandler(tr *ws.Transport, msg *ws.Message) (err error) {
 			tr.Write(&ws.Message{Type: "webrtc/candidate", Value: s})
 		}
 	})
+
+	watchSession(conn, api.SessionCheck(tr.Request))
 
 	log.Trace().Msgf("[webrtc] offer:\n%s", offer.SDP)
 
@@ -239,7 +247,7 @@ func asyncHandler(tr *ws.Transport, msg *ws.Message) (err error) {
 	return nil
 }
 
-func ExchangeSDP(stream *streams.Stream, offer, desc, userAgent string) (answer string, err error) {
+func ExchangeSDP(stream *streams.Stream, offer, desc, userAgent string, checks ...func() bool) (answer string, err error) {
 	pc, err := PeerConnection(false)
 	if err != nil {
 		log.Error().Err(err).Caller().Send()
@@ -248,6 +256,11 @@ func ExchangeSDP(stream *streams.Stream, offer, desc, userAgent string) (answer 
 
 	// create new webrtc instance
 	conn := webrtc.NewConn(pc)
+	defer func() {
+		if err != nil {
+			_ = conn.Close()
+		}
+	}()
 	conn.FormatName = desc
 	conn.UserAgent = userAgent
 	conn.Protocol = "http"
@@ -264,6 +277,10 @@ func ExchangeSDP(stream *streams.Stream, offer, desc, userAgent string) (answer 
 			}
 		}
 	})
+
+	if len(checks) > 0 {
+		watchSession(conn, checks[0])
+	}
 
 	// 1. SetOffer, so we can get remote client codecs
 	log.Trace().Msgf("[webrtc] offer:\n%s", offer)

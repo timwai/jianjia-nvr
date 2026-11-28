@@ -662,6 +662,14 @@ func (s *Server) restoreChannels(channels []Channel) {
 		return
 	}
 	s.channels = discoverChannels()
+	for i := range s.channels {
+		for _, saved := range channels {
+			if saved.ID == s.channels[i].ID && saved.Name != "" {
+				s.channels[i].Name = saved.Name
+				break
+			}
+		}
+	}
 	_, _ = s.store.db.Exec("DELETE FROM records WHERE kind='channels'")
 	for _, c := range s.channels {
 		s.healthMu.Lock()

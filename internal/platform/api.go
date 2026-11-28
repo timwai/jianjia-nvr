@@ -31,6 +31,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" || r.Method == "HEAD" {
 		switch {
 		case p == "state":
+			if u := s.currentUser(r); u != nil && u.Role != "admin" {
+				s.restrictedState(w, r, u)
+				return
+			}
 			libs, e := readAll[Library](s.store, "libraries")
 			if e != nil {
 				bad(w, 500, "数据库读取失败")
@@ -69,6 +73,15 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 				bad(w, 500, "录像索引读取失败")
 				return
 			}
+			if u := s.currentUser(r); u != nil && u.Role != "admin" {
+				visible := []Segment{}
+				for _, seg := range segs {
+					if permitted(u, seg.ChannelID) {
+						visible = append(visible, seg)
+					}
+				}
+				segs = visible
+			}
 			jsonResponse(w, map[string]any{"segments": segs, "truncated": len(segs) == 10000})
 			return
 		case len(parts) == 3 && parts[0] == "jobs" && parts[2] == "file":
@@ -96,6 +109,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		var v Bookmark
 		if body(r, &v) != nil || validateID(v.ChannelID) != nil || strings.TrimSpace(v.Title) == "" || len(v.Title) > 200 || !v.End.After(v.Start) {
 			bad(w, 400, "标记的名称或时间范围无效")
+			return
+		}
+		if !permitted(s.currentUser(r), v.ChannelID) {
+			bad(w, 403, "无权标记该通道")
 			return
 		}
 		v.ID = uid()
@@ -129,6 +146,22 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		j := Job{Kind: v.Kind, Source: v.Source, Target: v.Target, ChannelID: v.ChannelID, Start: v.Start, End: v.End}
+		if u := s.currentUser(r); u != nil {
+			j.Owner = u.ID
+			if u.Role != "admin" {
+				if j.Kind == "replay" {
+					seg, _, e := s.store.location(j.Source)
+					if e != nil || !permitted(u, seg.ChannelID) {
+						bad(w, 403, "无权回放该通道")
+						return
+					}
+					j.ChannelID = seg.ChannelID
+				} else if j.Kind != "export" || j.ChannelID == "" || !permitted(u, j.ChannelID) {
+					bad(w, 403, "无权创建此任务")
+					return
+				}
+			}
+		}
 		if e := s.validateJob(j); e != nil {
 			bad(w, 400, e.Error())
 			return
