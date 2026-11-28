@@ -352,9 +352,12 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--jj-text-muted);
 }
-.preset-refresh:hover {
+.preset-refresh:hover:not(:disabled) {
   color: var(--jj-primary-text);
   background: var(--jj-primary-soft);
+}
+.preset-refresh:disabled {
+  cursor: default;
 }
 .preset-picker {
   display: grid;
@@ -364,13 +367,15 @@ onBeforeUnmount(() => {
 .preset-picker select {
   width: 100%;
   min-width: 0;
+  height: 44px;
   min-height: 44px;
-  padding: 8px 10px;
+  padding: 8px 32px 8px 12px;
   border: 1px solid var(--jj-border-strong);
-  border-radius: 9px;
-  background: var(--jj-surface);
+  border-radius: 10px;
+  background-color: var(--jj-surface);
   color: var(--jj-text);
   font-size: 0.75rem;
+  line-height: 1.4;
   text-overflow: ellipsis;
 }
 .preset-go,
@@ -379,9 +384,10 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  height: 44px;
   min-height: 44px;
   padding: 8px 12px;
-  border-radius: 9px;
+  border-radius: 10px;
   font-size: 0.75rem;
 }
 .preset-go {
