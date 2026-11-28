@@ -72,6 +72,8 @@ type Server struct {
 	storageMu         sync.Mutex
 	s3Clients         map[string]s3ClientEntry
 	accounts          *accountStore
+	cameraControls    sync.Map
+	cameraBackend     cameraControlBackend
 }
 
 func Init() {
@@ -164,6 +166,7 @@ func NewServer(cfg Config, channels []Channel) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{cfg: cfg, store: st, ctx: ctx, cancel: cancel, channels: channels, runs: map[string]context.CancelFunc{}, runDone: map[string]chan struct{}{}, activeJobs: map[string]bool{}, health: map[string]Health{}, jobWake: make(chan struct{}, 1)}
+	s.cameraBackend = xiaomiCameraBackend{}
 	s.configuredSources = map[string]bool{}
 	s.managedSources = map[string][]string{}
 	for _, c := range channels {

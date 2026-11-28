@@ -3,6 +3,7 @@ package cs2
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -42,7 +43,13 @@ type Conn struct {
 	channels [4]*dataChannel
 
 	cmdMu  sync.Mutex
-	cmdAck func()
+	cmdAck atomic.Pointer[commandAcknowledgement]
+}
+
+type commandAcknowledgement struct {
+	sequence uint16
+	done     chan struct{}
+	once     sync.Once
 }
 
 const (
@@ -75,7 +82,7 @@ func handshake(host, transport string) (net.Conn, error) {
 	})
 	if err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("cs2: LAN search: %w",err)
+		return nil, fmt.Errorf("cs2: LAN search: %w", err)
 	}
 
 	var msgUDP, msgTCP byte
@@ -92,7 +99,7 @@ func handshake(host, transport string) (net.Conn, error) {
 	})
 	if err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("cs2: LAN punch: %w",err)
+		return nil, fmt.Errorf("cs2: LAN punch: %w", err)
 	}
 
 	_ = conn.SetDeadline(time.Time{})
@@ -128,12 +135,18 @@ func (c *Conn) worker() {
 		// 4  d1    magic
 		// 5  00    channel
 		// 6  0000  seq
-		if n<4 {continue}
+		if n < 4 {
+			continue
+		}
 		switch buf[1] {
 		case msgDrw:
-			if n<8 {continue}
+			if n < 8 {
+				continue
+			}
 			ch := buf[5]
-			if ch>=byte(len(c.channels)) || c.channels[ch]==nil {continue}
+			if ch >= byte(len(c.channels)) || c.channels[ch] == nil {
+				continue
+			}
 			channel := c.channels[ch]
 
 			if c.isTCP {
@@ -168,9 +181,7 @@ func (c *Conn) worker() {
 			_, _ = c.Conn.Write([]byte{magic, msgPong, 0, 0})
 		case msgPong, msgP2PRdyUDP, msgP2PRdyTCP, msgClose, msgCloseAck: // skip it
 		case msgDrwAck: // only for UDP
-			if c.cmdAck != nil {
-				c.cmdAck()
-			}
+			c.acknowledgeCommand(buf[:n])
 		default:
 			fmt.Printf("%s: unknown msg: %x\n", "cs2", buf[:n])
 		}
@@ -206,10 +217,18 @@ func (c *Conn) ReadCommand() (cmd uint32, data []byte, err error) {
 }
 
 func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
+	return c.WriteCommandContext(context.Background(), cmd, data)
+}
+
+func (c *Conn) WriteCommandContext(ctx context.Context, cmd uint32, data []byte) error {
 	c.cmdMu.Lock()
 	defer c.cmdMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
-	req := marshalCmd(0, c.seqCh0, cmd, data)
+	sequence := c.seqCh0
+	req := marshalCmd(0, sequence, cmd, data)
 	c.seqCh0++
 
 	if c.isTCP {
@@ -217,28 +236,43 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
 		return err
 	}
 
-	var repeat atomic.Int32
-	repeat.Store(5)
-
-	timeout := time.NewTicker(time.Second)
-	defer timeout.Stop()
-
-	c.cmdAck = func() {
-		repeat.Store(0)
-		timeout.Reset(1)
-	}
-
-	for {
+	ack := &commandAcknowledgement{sequence: sequence, done: make(chan struct{})}
+	c.cmdAck.Store(ack)
+	defer c.cmdAck.CompareAndSwap(ack, nil)
+	for attempt := 0; attempt < 5; attempt++ {
 		if _, err := c.Conn.Write(req); err != nil {
 			return err
 		}
-		<-timeout.C
-		r := repeat.Add(-1)
-		if r < 0 {
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-ack.done:
+			timer.Stop()
 			return nil
+		case <-timer.C:
 		}
-		if r == 0 {
-			return fmt.Errorf("%s: can't send command %d", "cs2", cmd)
+	}
+	return fmt.Errorf("%s: can't send command %d", "cs2", cmd)
+}
+
+func (c *Conn) acknowledgeCommand(packet []byte) {
+	if len(packet) < 10 || packet[4] != magicDrw || packet[5] != 0 {
+		return
+	}
+	count := int(binary.BigEndian.Uint16(packet[6:8]))
+	if count > (len(packet)-8)/2 {
+		return
+	}
+	ack := c.cmdAck.Load()
+	if ack == nil {
+		return
+	}
+	for i := 0; i < count; i++ {
+		if binary.BigEndian.Uint16(packet[8+2*i:]) == ack.sequence {
+			ack.once.Do(func() { close(ack.done) })
+			return
 		}
 	}
 }

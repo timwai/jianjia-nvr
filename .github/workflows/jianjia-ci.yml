@@ -64,7 +64,7 @@ jobs:
           JIANJIA_TEST_S3: http://127.0.0.1:19333
         run: |
           go test -race -count=1 ./internal/platform ./internal/api/... ./internal/webrtc ./internal/xiaomi ./pkg/xiaomi/... ./cmd/xiaomi-probe
-          go test -race ./internal/streams -run TestProducerDialObserver
+          go test -race ./internal/streams -run 'TestProducerDialObserver|TestActiveProducers'
           go vet ./internal/platform ./internal/api/... ./internal/webrtc ./internal/xiaomi ./pkg/xiaomi/... ./cmd/xiaomi-probe
       - name: Build portable binaries
         env:
