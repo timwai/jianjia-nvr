@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref } from "vue";
 import { request } from "./api";
+import Icon from "./Icon.vue";
 const props = defineProps<{ channel: string }>();
 const ready = ref(false),
   supported = ref(false),
@@ -86,122 +87,219 @@ onBeforeUnmount(() => {
 
 <template>
   <section v-if="supported" class="camera-controls" aria-label="摄像头云台控制">
-    <div class="control-title">
-      <strong>云台控制</strong
-      ><span>{{ ready ? "控制连接就绪" : "请先打开实时画面" }}</span>
+    <div class="control-heading">
+      <strong>云台控制</strong>
+      <span :class="['control-status', { ready }]">
+        <span class="status-dot" aria-hidden="true"></span>
+        {{ busy ? "正在调整" : ready ? "连接就绪" : "等待画面连接" }}
+      </span>
     </div>
-    <p class="muted">轻点方向键小幅转动，每次移动结束会发送停止命令。</p>
-    <p v-if="sharedPanTilt" class="muted">两个画面共用一个云台控制；方向键仅转动云台镜头，固定镜头不移动。</p>
-    <div class="control-pad" aria-label="云台方向">
-      <button
-        class="control-up"
-        :disabled="!supported || !ready || busy"
-        aria-label="云台向上"
-        @click="send('up')"
-      >
-        ↑
-      </button>
-      <button
-        class="control-left"
-        :disabled="!supported || !ready || busy"
-        aria-label="云台向左"
-        @click="send('left')"
-      >
-        ←
-      </button>
-      <button
-        class="control-stop"
-        :disabled="!supported"
-        aria-label="停止云台"
-        @click="send('stop')"
-      >
-        停止
-      </button>
-      <button
-        class="control-right"
-        :disabled="!supported || !ready || busy"
-        aria-label="云台向右"
-        @click="send('right')"
-      >
-        →
-      </button>
-      <button
-        class="control-down"
-        :disabled="!supported || !ready || busy"
-        aria-label="云台向下"
-        @click="send('down')"
-      >
-        ↓
-      </button>
-    </div>
-    <div v-if="supportsPresets" class="preset-controls">
-      <button :disabled="loadingPresets" @click="loadPresets()">
-        {{
-          loadingPresets
-            ? "读取中…"
-            : presetsLoaded
-              ? "刷新常看位置"
-              : "读取常看位置"
-        }}
-      </button>
-      <template v-if="presets.length">
-        <label
-          >常看位置<select v-model="selected">
-            <option v-for="p in presets" :key="p.id" :value="p.id">
-              {{ p.name }}
-            </option>
-          </select></label
-        >
+    <div class="control-body">
+      <div class="control-pad" role="group" aria-label="云台方向">
         <button
-          :disabled="!ready || busy || selected === null"
-          @click="send('preset')"
+          class="direction control-up"
+          :disabled="!ready || busy"
+          aria-label="云台向上"
+          title="向上微调"
+          @click="send('up')"
         >
-          转到此位置
+          <Icon name="chevronUp" />
         </button>
-      </template>
-      <span v-else-if="presetsLoaded" class="muted"
-        >尚无常看位置，可先在米家中添加。</span
-      >
+        <button
+          class="direction control-left"
+          :disabled="!ready || busy"
+          aria-label="云台向左"
+          title="向左微调"
+          @click="send('left')"
+        >
+          <Icon name="chevronUp" />
+        </button>
+        <button
+          class="control-stop"
+          aria-label="停止云台"
+          title="停止云台"
+          @click="send('stop')"
+        >
+          <Icon name="stop" /><span>停止</span>
+        </button>
+        <button
+          class="direction control-right"
+          :disabled="!ready || busy"
+          aria-label="云台向右"
+          title="向右微调"
+          @click="send('right')"
+        >
+          <Icon name="chevronUp" />
+        </button>
+        <button
+          class="direction control-down"
+          :disabled="!ready || busy"
+          aria-label="云台向下"
+          title="向下微调"
+          @click="send('down')"
+        >
+          <Icon name="chevronUp" />
+        </button>
+      </div>
+      <div v-if="supportsPresets" class="preset-panel">
+        <div class="preset-heading">
+          <span><Icon name="bookmark" />常看位置</span>
+          <button
+            v-if="presetsLoaded"
+            :class="['preset-refresh', { spinning: loadingPresets }]"
+            :disabled="loadingPresets"
+            aria-label="刷新常看位置"
+            title="刷新常看位置"
+            @click="loadPresets()"
+          >
+            <Icon name="refresh" />
+          </button>
+        </div>
+        <template v-if="presets.length">
+          <div class="preset-picker">
+            <select
+              v-model="selected"
+              aria-label="常看位置"
+              :disabled="loadingPresets"
+            >
+              <option v-for="p in presets" :key="p.id" :value="p.id">
+                {{ p.name }}
+              </option>
+            </select>
+            <button
+              class="preset-go"
+              :disabled="!ready || busy || loadingPresets || selected === null"
+              aria-label="转到此位置"
+              @click="send('preset')"
+            >
+              前往<Icon name="chevronUp" />
+            </button>
+          </div>
+          <p class="preset-caption">一键回到熟悉的视角</p>
+        </template>
+        <div v-else-if="presetsLoaded" class="preset-empty">
+          <p>暂无常看位置</p>
+          <span>在米家中添加后刷新</span>
+        </div>
+        <template v-else>
+          <button
+            class="preset-load"
+            :disabled="loadingPresets"
+            @click="loadPresets()"
+          >
+            <Icon :class="{ spinning: loadingPresets }" name="refresh" />
+            {{ loadingPresets ? "读取中…" : "读取常看位置" }}
+          </button>
+          <p class="preset-caption">同步米家中保存的位置</p>
+        </template>
+      </div>
+      <div v-else class="direction-guide">
+        <strong>轻点，调整视角</strong>
+        <p>点按方向键微调视角，移动结束后自动停止。</p>
+      </div>
     </div>
-    <p v-else class="muted">此型号未提供常看位置接口，可使用方向键调整画面。</p>
-    <p v-if="error" class="message error" role="alert">{{ error }}</p>
-    <p v-else-if="message" class="muted" role="status">{{ message }}</p>
+    <p v-if="error" class="control-feedback error" role="alert">
+      <Icon name="alertTriangle" />{{ error }}
+    </p>
+    <p v-else class="control-feedback" role="status">
+      <Icon v-if="message" name="check" />
+      {{
+        message || (sharedPanTilt ? "双镜头共用云台" : "点按微调 · 自动停止")
+      }}
+      <span v-if="sharedPanTilt">· 固定镜头不转动</span>
+    </p>
   </section>
 </template>
 
 <style scoped>
 .camera-controls {
-  padding: 18px 22px;
+  padding: 16px 20px 12px;
   border-top: 1px solid var(--jj-border);
+  container: camera-controls / inline-size;
 }
-.control-title {
+.control-heading,
+.preset-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 0.85rem;
 }
-.control-title span,
-.camera-controls p,
-.preset-controls {
-  font-size: 0.75rem;
+.control-heading > strong {
+  font-size: 0.8125rem;
+  font-weight: 600;
 }
-.control-title span {
+.control-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--jj-text-muted);
+  font-size: 0.6875rem;
 }
-.camera-controls p {
-  margin: 10px 0;
+.control-status.ready {
+  color: var(--jj-green-text);
+}
+.status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.control-body {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: center;
+  gap: 24px;
+  margin-top: 14px;
 }
 .control-pad {
   display: grid;
-  grid-template-columns: repeat(3, 48px);
-  grid-template-rows: repeat(3, 42px);
-  gap: 6px;
-  margin: 16px 0;
+  grid-template: repeat(3, 44px) / repeat(3, 44px);
+  width: 132px;
+  height: 132px;
+  border-radius: 50%;
+  background: var(--jj-surface-muted);
+  box-shadow: inset 0 0 0 1px var(--jj-border);
 }
 .control-pad button {
-  font-size: 1.2rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
   padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--jj-text-secondary);
+  transition:
+    background 0.15s,
+    color 0.15s,
+    transform 0.15s;
+}
+.control-pad button:hover:not(:disabled) {
+  color: var(--jj-primary-text);
+  background: var(--jj-primary-soft);
+}
+.control-pad button:active:not(:disabled) {
+  transform: scale(0.92);
+}
+.control-pad button:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+.control-pad .control-stop {
+  flex-direction: column;
+  gap: 2px;
+  background: var(--jj-surface);
+  color: var(--jj-primary-text);
+  box-shadow:
+    var(--jj-shadow-sm),
+    inset 0 0 0 1px var(--jj-border);
+  font-size: 0.625rem;
+}
+.control-stop :deep(svg) {
+  width: 12px;
+  height: 12px;
 }
 .control-up {
   grid-area: 1/2;
@@ -211,7 +309,6 @@ onBeforeUnmount(() => {
 }
 .control-stop {
   grid-area: 2/2;
-  font-size: 0.75rem !important;
 }
 .control-right {
   grid-area: 2/3;
@@ -219,18 +316,167 @@ onBeforeUnmount(() => {
 .control-down {
   grid-area: 3/2;
 }
-.preset-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+.control-left :deep(svg) {
+  transform: rotate(-90deg);
 }
-.preset-controls label {
+.control-right :deep(svg),
+.preset-go :deep(svg) {
+  transform: rotate(90deg);
+}
+.control-down :deep(svg) {
+  transform: rotate(180deg);
+}
+.preset-panel {
+  min-width: 0;
+}
+.preset-heading {
+  height: 32px;
+  margin-bottom: 8px;
+  color: var(--jj-text-secondary);
+  font-size: 0.75rem;
+}
+.preset-heading > span {
   display: flex;
   align-items: center;
+  gap: 6px;
+}
+.preset-refresh {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-right: -12px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--jj-text-muted);
+}
+.preset-refresh:hover {
+  color: var(--jj-primary-text);
+  background: var(--jj-primary-soft);
+}
+.preset-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
 }
-.preset-controls select {
-  max-width: 180px;
+.preset-picker select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--jj-border-strong);
+  border-radius: 9px;
+  background: var(--jj-surface);
+  color: var(--jj-text);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+}
+.preset-go,
+.preset-load {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-size: 0.75rem;
+}
+.preset-go {
+  border-color: transparent;
+  background: var(--jj-primary-soft);
+  color: var(--jj-primary-text);
+}
+.preset-go:hover:not(:disabled) {
+  background: var(--jj-primary);
+  color: white;
+  border-color: transparent;
+}
+.preset-go :deep(svg) {
+  width: 13px;
+  height: 13px;
+}
+.preset-load {
+  width: 100%;
+  border-style: dashed;
+  color: var(--jj-text-secondary);
+}
+.preset-caption,
+.preset-empty > span {
+  margin-top: 8px;
+  color: var(--jj-text-muted);
+  font-size: 0.6875rem;
+  line-height: 1.6;
+}
+.preset-empty > p {
+  color: var(--jj-text-secondary);
+  font-size: 0.75rem;
+}
+.preset-empty > span {
+  display: block;
+  margin-top: 5px;
+}
+.direction-guide > strong {
+  color: var(--jj-text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.direction-guide > p {
+  margin-top: 8px;
+  color: var(--jj-text-muted);
+  font-size: 0.6875rem;
+  line-height: 1.8;
+}
+.control-feedback {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-height: 18px;
+  margin-top: 10px;
+  color: var(--jj-text-muted);
+  font-size: 0.6875rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.control-feedback.error {
+  color: var(--jj-red-text);
+}
+.control-feedback :deep(svg) {
+  flex-shrink: 0;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+}
+.spinning :deep(svg) {
+  animation: control-spin 1s linear infinite;
+}
+@keyframes control-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@container camera-controls (max-width: 320px) {
+  .control-body {
+    gap: 16px;
+  }
+  .preset-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .preset-go {
+    padding: 8px 10px;
+  }
+  .preset-caption {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .control-pad button {
+    transition: none;
+  }
+  .spinning :deep(svg) {
+    animation: none;
+  }
 }
 </style>
