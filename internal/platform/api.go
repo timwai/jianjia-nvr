@@ -51,10 +51,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			notes, _ := readAll[Notification](s.store, "notifications")
 			marks, _ := readAll[Bookmark](s.store, "bookmarks")
 			for i := range jobs {
-				jobs[i].Artifact = ""
-				if jobs[i].Kind == "ingest" {
-					jobs[i].Source = ""
-				}
+				jobs[i] = s.publicJob(jobs[i])
 			}
 			channels := append([]Channel{}, s.channels...)
 			for i := range channels {
@@ -83,6 +80,17 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 				segs = visible
 			}
 			jsonResponse(w, map[string]any{"segments": segs, "truncated": len(segs) == 10000})
+			return
+		case len(parts) == 2 && parts[0] == "jobs":
+			var j Job
+			if s.store.get("jobs", parts[1], &j) != nil {
+				bad(w, 404, "任务不存在")
+				return
+			}
+			jsonResponse(w, s.publicJob(j))
+			return
+		case len(parts) == 4 && parts[0] == "jobs" && parts[2] == "hls":
+			s.serveReplayHLS(w, r, parts[1], parts[3])
 			return
 		case len(parts) == 3 && parts[0] == "jobs" && parts[2] == "file":
 			s.serveArtifact(w, r, parts[1])
@@ -134,18 +142,19 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" && p == "jobs" {
 		var v struct {
-			Kind      string    `json:"kind"`
-			Source    string    `json:"source"`
-			Target    string    `json:"target"`
-			ChannelID string    `json:"channel_id"`
-			Start     time.Time `json:"start"`
-			End       time.Time `json:"end"`
+			Kind         string    `json:"kind"`
+			PlaybackMode string    `json:"playback_mode"`
+			Source       string    `json:"source"`
+			Target       string    `json:"target"`
+			ChannelID    string    `json:"channel_id"`
+			Start        time.Time `json:"start"`
+			End          time.Time `json:"end"`
 		}
 		if body(r, &v) != nil {
 			bad(w, 400, "任务参数无效")
 			return
 		}
-		j := Job{Kind: v.Kind, Source: v.Source, Target: v.Target, ChannelID: v.ChannelID, Start: v.Start, End: v.End}
+		j := Job{Kind: v.Kind, PlaybackMode: v.PlaybackMode, Source: v.Source, Target: v.Target, ChannelID: v.ChannelID, Start: v.Start, End: v.End}
 		if u := s.currentUser(r); u != nil {
 			j.Owner = u.ID
 			if u.Role != "admin" {
@@ -171,7 +180,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			bad(w, 409, e.Error())
 			return
 		}
-		jsonResponse(w, job)
+		jsonResponse(w, s.publicJob(job))
 		return
 	}
 	if r.Method == "POST" && len(parts) == 3 && parts[0] == "jobs" && parts[2] == "retry" {
@@ -556,6 +565,9 @@ func (s *Server) validateJob(j Job) error {
 			}
 		}
 	case "replay":
+		if j.PlaybackMode != "" && j.PlaybackMode != "native" && j.PlaybackMode != "compatible" && j.PlaybackMode != "stream" {
+			return errors.New("回放模式无效")
+		}
 		if _, _, e := s.store.location(j.Source); e != nil {
 			return errors.New("录像分片不存在")
 		}

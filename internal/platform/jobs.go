@@ -13,6 +13,18 @@ import (
 )
 
 func (s *Server) newJob(j Job) (Job, error) {
+	if j.Kind == "replay" && replayMode(j) == "stream" {
+		seg, _, e := s.store.location(j.Source)
+		if e != nil {
+			return j, errors.New("录像已不存在")
+		}
+		if j.Start.IsZero() || j.Start.Before(seg.Start) && seg.Start.Sub(j.Start) <= time.Millisecond {
+			j.Start = seg.Start
+		}
+		if j.Start.Before(seg.Start) || !j.Start.Before(seg.End) {
+			return j, errors.New("回放时间不在分片范围内")
+		}
+	}
 	s.jobQueueMu.Lock()
 	defer s.jobQueueMu.Unlock()
 	jobs, e := readAll[Job](s.store, "jobs")
@@ -21,9 +33,14 @@ func (s *Server) newJob(j Job) (Job, error) {
 	}
 	pending := 0
 	for _, old := range jobs {
-		if j.Kind == "replay" && old.Kind == "replay" && old.Source == j.Source && old.Owner == j.Owner && old.State == "completed" && time.Since(old.Updated) < 24*time.Hour {
-			if _, e := os.Stat(old.Artifact); e == nil {
+		if j.Kind == "replay" && old.Kind == "replay" && old.Source == j.Source && old.Owner == j.Owner && replayMode(old) == replayMode(j) && old.Start.Equal(j.Start) {
+			if old.State == "queued" || old.State == "running" {
 				return old, nil
+			}
+			if old.State == "completed" && time.Since(old.Updated) < 24*time.Hour {
+				if _, e := os.Stat(old.Artifact); e == nil {
+					return old, nil
+				}
 			}
 		}
 		if old.State == "queued" || old.State == "running" {
@@ -41,7 +58,16 @@ func (s *Server) newJob(j Job) (Job, error) {
 	j.Created = time.Now().UTC()
 	j.Updated = j.Created
 	e = s.store.put("jobs", j.ID, j)
+	if e == nil {
+		s.wakeJobs()
+	}
 	return j, e
+}
+func (s *Server) wakeJobs() {
+	select {
+	case s.jobWake <- struct{}{}:
+	default:
+	}
 }
 func (s *Server) runJobs() {
 	jobs, e := readAll[Job](s.store, "jobs")
@@ -67,7 +93,7 @@ func (s *Server) runJobs() {
 		s.wg.Add(1)
 		go func(j Job) {
 			defer s.wg.Done()
-			defer func() { s.jobsMu.Lock(); delete(s.activeJobs, j.ID); s.jobsMu.Unlock() }()
+			defer func() { s.jobsMu.Lock(); delete(s.activeJobs, j.ID); s.jobsMu.Unlock(); s.wakeJobs() }()
 			j.State = "running"
 			j.Attempt++
 			j.Updated = time.Now().UTC()
@@ -287,36 +313,40 @@ func (s *Server) makeClip(ctx context.Context, j *Job) error {
 			_ = os.RemoveAll(dir)
 		}
 	}()
+	if j.Kind == "replay" && replayMode(*j) == "native" {
+		e := s.makeNativeReplay(ctx, j, segments[0], dir)
+		complete = e == nil
+		return e
+	}
+	if j.Kind == "replay" && replayMode(*j) == "stream" {
+		e := s.makeStreamingReplay(ctx, j, segments[0], dir)
+		complete = e == nil
+		return e
+	}
 	var list strings.Builder
 	for i, span := range spans {
 		seg := span.Segment
 		if len(seg.Locations) == 0 {
 			continue
 		}
-		// Prefer a local verified copy; fall back to another library when it is unavailable.
-		sort.SliceStable(seg.Locations, func(i, k int) bool {
-			l, _ := s.library(seg.Locations[i].LibraryID)
-			r, _ := s.library(seg.Locations[k].LibraryID)
-			return l.Type != "s3" && r.Type == "s3"
-		})
-		var filename string
-		var e error
-		for _, loc := range seg.Locations {
-			filename, e = s.materialize(ctx, loc)
-			if e == nil {
-				break
-			}
-		}
-		if filename == "" || e != nil {
-			return errors.New("录像副本暂时不可用")
+		filename, e := s.clipSource(ctx, seg)
+		if e != nil {
+			return e
 		}
 		start, end := span.Start, span.End
 		if !end.After(start) {
 			continue
 		}
 		part := filepath.Join(dir, fmt.Sprintf("part-%06d.mp4", i))
-		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", fmt.Sprintf("%.6f", start.Sub(seg.Start).Seconds()), "-i", filename, "-t", fmt.Sprintf("%.6f", end.Sub(start).Seconds()), "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", part}
-		if e = s.runMedia(ctx, args...); e != nil {
+		preset := "veryfast"
+		if j.Kind == "replay" {
+			preset = "ultrafast"
+		}
+		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", fmt.Sprintf("%.6f", start.Sub(seg.Start).Seconds()), "-i", filename, "-t", fmt.Sprintf("%.6f", end.Sub(start).Seconds()), "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", preset, "-threads", "2", "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", part}
+		if e = s.runMediaProgress(ctx, func(done time.Duration) {
+			n := min(89, int(done*90/(end.Sub(start))))
+			s.progress(j, (i*90+n)/len(spans))
+		}, args...); e != nil {
 			return errors.New("兼容转码失败，请检查 FFmpeg 的 H.264 编码支持")
 		}
 		list.WriteString(concatPath(part))

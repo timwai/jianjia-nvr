@@ -242,7 +242,7 @@ func (s *Server) authorizePlatform(w http.ResponseWriter, r *http.Request) bool 
 			if len(parts) == 3 && parts[0] == "media" && parts[2] == "original" && s.allowedLocation(u, parts[1]) {
 				return true
 			}
-			if len(parts) == 3 && parts[0] == "jobs" && parts[2] == "file" {
+			if parts[0] == "jobs" && (len(parts) == 2 || len(parts) == 3 && parts[2] == "file" || len(parts) == 4 && parts[2] == "hls") {
 				var j Job
 				if s.store.get("jobs", parts[1], &j) == nil && j.Owner == u.ID && permitted(u, j.ChannelID) {
 					return true

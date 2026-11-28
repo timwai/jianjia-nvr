@@ -177,6 +177,7 @@ func (s *Server) loop() {
 		case <-s.ctx.Done():
 			return
 		case <-tick.C:
+		case <-s.jobWake:
 		case <-maintenance.C:
 			s.maintenance()
 		}

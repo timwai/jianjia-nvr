@@ -110,21 +110,23 @@ type Alert struct {
 	SilencedUntil *time.Time `json:"silenced_until,omitempty"`
 }
 type Job struct {
-	Owner     string    `json:"owner,omitempty"`
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	State     string    `json:"state"`
-	ChannelID string    `json:"channel_id,omitempty"`
-	Source    string    `json:"source,omitempty"`
-	Target    string    `json:"target,omitempty"`
-	Start     time.Time `json:"start,omitempty"`
-	End       time.Time `json:"end,omitempty"`
-	Created   time.Time `json:"created"`
-	Updated   time.Time `json:"updated"`
-	Progress  int       `json:"progress"`
-	Attempt   int       `json:"attempt"`
-	Error     string    `json:"error,omitempty"`
-	Artifact  string    `json:"artifact,omitempty"`
+	Owner        string    `json:"owner,omitempty"`
+	ID           string    `json:"id"`
+	Kind         string    `json:"kind"`
+	PlaybackMode string    `json:"playback_mode,omitempty"`
+	Ready        bool      `json:"ready,omitempty"`
+	State        string    `json:"state"`
+	ChannelID    string    `json:"channel_id,omitempty"`
+	Source       string    `json:"source,omitempty"`
+	Target       string    `json:"target,omitempty"`
+	Start        time.Time `json:"start,omitempty"`
+	End          time.Time `json:"end,omitempty"`
+	Created      time.Time `json:"created"`
+	Updated      time.Time `json:"updated"`
+	Progress     int       `json:"progress"`
+	Attempt      int       `json:"attempt"`
+	Error        string    `json:"error,omitempty"`
+	Artifact     string    `json:"artifact,omitempty"`
 }
 type Settings struct {
 	ID                    string `json:"id"`
