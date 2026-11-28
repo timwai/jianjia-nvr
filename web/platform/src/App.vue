@@ -9,6 +9,7 @@ import {
   nextTick,
 } from "vue";
 import Player from "./Player.vue";
+import CameraControls from "./CameraControls.vue";
 import Accounts from "./Accounts.vue";
 import ThemeButton from "./ThemeButton.vue";
 import Icon from "./Icon.vue";
@@ -1065,6 +1066,14 @@ onBeforeUnmount(() => {
                   >点击打开实时画面
                 </button>
               </div>
+              <CameraControls
+                v-if="
+                  isAdmin &&
+                  c.model === 'chuangmi.camera.81ac1' &&
+                  watching.includes(c.id)
+                "
+                :channel="c.id"
+              />
               <div class="live-footer">
                 <span
                   >{{ connection(c) === "lan" ? "局域网" : "中继" }} ·

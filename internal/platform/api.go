@@ -14,6 +14,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		p = p[i+len("/api/platform/"):]
 	}
 	parts := strings.Split(strings.Trim(p, "/"), "/")
+	if len(parts) == 3 && parts[0] == "channels" && (parts[2] == "controls" || parts[2] == "presets") {
+		s.cameraControlAPI(w, r, parts[1], parts[2])
+		return
+	}
 	if r.Method == "PUT" && len(parts) == 2 && parts[0] == "notifications" {
 		var n Notification
 		if s.store.get("notifications", parts[1], &n) != nil {

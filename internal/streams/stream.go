@@ -55,6 +55,22 @@ func (s *Stream) Sources() []string {
 	return sources
 }
 
+// ActiveProducers snapshots established connections without dialing a source.
+// The connection may close after this call; callers must handle write errors.
+func (s *Stream) ActiveProducers() []core.Producer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	connections := make([]core.Producer, 0, len(s.producers))
+	for _, p := range s.producers {
+		p.mu.Lock()
+		if p.conn != nil && p.state != stateNone {
+			connections = append(connections, p.conn)
+		}
+		p.mu.Unlock()
+	}
+	return connections
+}
+
 func (s *Stream) SetSource(source string) {
 	for _, prod := range s.producers {
 		prod.SetSource(source)

@@ -2,6 +2,7 @@ package miss
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/AlexxIT/go2rtc/pkg/tutk"
@@ -56,8 +58,8 @@ func NewClient(rawURL string) (*Client, error) {
 	var conn Conn
 	switch s := query.Get("vendor"); s {
 	case "cs2":
-		if query.Get("transport")=="relay" {
-			conn,err=cs2.DialRelay(query.Get("uid"),query.Get("init_string"))
+		if query.Get("transport") == "relay" {
+			conn, err = cs2.DialRelay(query.Get("uid"), query.Get("init_string"))
 		} else {
 			conn, err = cs2.Dial(u.Host, query.Get("transport"))
 		}
@@ -71,9 +73,9 @@ func NewClient(rawURL string) (*Client, error) {
 		return nil, err
 	}
 
-	if query.Get("transport")=="relay" && query.Get("vendor")=="cs2" {
-		_ = conn.SetDeadline(time.Now().Add(20*time.Second))
-		err=loginRelay(conn,query.Get("client_public"),query.Get("sign"))
+	if query.Get("transport") == "relay" && query.Get("vendor") == "cs2" {
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		err = loginRelay(conn, query.Get("client_public"), query.Get("sign"))
 	} else {
 		err = login(conn, query.Get("client_public"), query.Get("sign"))
 	}
@@ -84,27 +86,44 @@ func NewClient(rawURL string) (*Client, error) {
 
 	client := &Client{Conn: conn, key: key, model: model}
 	// Authentication is complete; unsolicited control messages must not fill the LAN command queue.
-	go func(){for {if _,_,err:=conn.ReadCommand();err!=nil {return}}}()
+	go func() {
+		for {
+			if _, _, err := conn.ReadCommand(); err != nil {
+				return
+			}
+		}
+	}()
 	return client, nil
 }
 
-func loginRelay(conn Conn,pub,sign string) error {
-	body,_:=json.Marshal(map[string]any{"public_key":pub,"sign":sign,"uuid":"","support_encrypt":15})
-	if err:=conn.WriteCommand(cmdAuthReq,body);err!=nil {return err}
+func loginRelay(conn Conn, pub, sign string) error {
+	body, _ := json.Marshal(map[string]any{"public_key": pub, "sign": sign, "uuid": "", "support_encrypt": 15})
+	if err := conn.WriteCommand(cmdAuthReq, body); err != nil {
+		return err
+	}
 	for {
-		cmd,data,err:=conn.ReadCommand()
-		if err!=nil {return err}
-		if cmd!=cmdAuthRes {continue}
-		var res struct {Result string `json:"result"`}
-		if json.Unmarshal(data,&res)!=nil || res.Result!="success" {return errors.New("miss: relay authentication rejected")}
+		cmd, data, err := conn.ReadCommand()
+		if err != nil {
+			return err
+		}
+		if cmd != cmdAuthRes {
+			continue
+		}
+		var res struct {
+			Result string `json:"result"`
+		}
+		if json.Unmarshal(data, &res) != nil || res.Result != "success" {
+			return errors.New("miss: relay authentication rejected")
+		}
 		return nil
 	}
 }
 
 type Client struct {
 	Conn
-	key   []byte
-	model string
+	key       []byte
+	model     string
+	commandMu sync.Mutex
 }
 
 const (
@@ -153,9 +172,23 @@ func (c *Client) Version() string {
 }
 
 func (c *Client) WriteCommand(data []byte) error {
+	return c.WriteCommandContext(context.Background(), data)
+}
+
+func (c *Client) WriteCommandContext(ctx context.Context, data []byte) error {
+	c.commandMu.Lock()
+	defer c.commandMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	data, err := crypto.Encode(data, c.key)
 	if err != nil {
 		return err
+	}
+	if writer, ok := c.Conn.(interface {
+		WriteCommandContext(context.Context, uint32, []byte) error
+	}); ok {
+		return writer.WriteCommandContext(ctx, cmdEncoded, data)
 	}
 	return c.Conn.WriteCommand(cmdEncoded, data)
 }
@@ -253,7 +286,7 @@ func (c *Client) ReadPacket() (*Packet, error) {
 		return nil, fmt.Errorf("miss: read media: %w", err)
 	}
 
-	if len(hdr) < hdrSize || len(payload)<8 {
+	if len(hdr) < hdrSize || len(payload) < 8 {
 		return nil, fmt.Errorf("miss: packet header too small")
 	}
 
