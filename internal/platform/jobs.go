@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -83,6 +82,7 @@ func (s *Server) runJobs() {
 					j.State = "interrupted"
 				}
 				j.Error = e.Error()
+				_ = s.store.put("jobs", j.ID, j)
 				scope := j.ID
 				if (j.Kind == "copy" || j.Kind == "snapshot") && j.Target != "" {
 					scope = j.Kind + ":" + j.Target
@@ -149,23 +149,21 @@ func (s *Server) executeJob(ctx context.Context, j *Job) error {
 		if e != nil {
 			return errors.New("录像库不存在")
 		}
+		if _, e = os.Stat(p.Filename); os.IsNotExist(e) {
+			seg, loc, lookupErr := s.store.location(stable(l.ID + ":" + p.Key))
+			if lookupErr != nil || seg.ID != p.Segment.ID || s.verifyObject(ctx, l, loc.Key, loc.Size, loc.SHA256) != nil {
+				return errors.New("暂存文件丢失，且没有可校验的归档副本")
+			}
+			return s.finishIngest(j, p)
+		}
 		loc, e := s.saveCopy(ctx, p.Segment, l, p.Key, p.Filename)
 		if e != nil {
 			s.raise("upload", p.LibraryID, "分片未能归档，本地暂存已保留", "critical")
 			return errors.New("归档失败，请检查目标库、容量和连接")
 		}
-		s.resolve("upload", p.LibraryID)
 		s.resolve("storage", p.LibraryID)
 		s.sampleDecode(ctx, p.Segment, loc, p.Filename)
-		j.State = "completed"
-		j.Progress = 100
-		j.Updated = time.Now().UTC()
-		if e = s.store.put("jobs", j.ID, *j); e != nil {
-			return e
-		}
-		_ = os.Remove(p.Filename)
-		_ = os.Remove(j.Source)
-		return nil
+		return s.finishIngest(j, p)
 	case "copy":
 		target, e := s.library(j.Target)
 		if e != nil {
@@ -264,22 +262,34 @@ func (s *Server) makeClip(ctx context.Context, j *Job) error {
 	if len(segments) == 0 {
 		return errors.New("所选时间范围内没有录像")
 	}
+	spans := make([]clipSpan, 0, len(segments))
 	if j.Kind == "export" {
-		for i := 1; i < len(segments); i++ {
-			if segments[i].Start.Sub(segments[i-1].End) > 2*time.Second {
-				return errors.New("所选范围存在录像缺口，请缩小导出范围")
-			}
+		var e error
+		spans, e = exportSpans(segments, j.Start, j.End)
+		if e != nil {
+			return e
+		}
+	} else {
+		for _, seg := range segments {
+			spans = append(spans, clipSpan{Segment: seg, Start: seg.Start, End: seg.End})
 		}
 	}
-	if s.cacheUsed() > s.cfg.CacheBytes {
-		return errors.New("本地缓存空间不足")
+	if e := s.cacheBudget(0); e != nil {
+		return e
 	}
 	dir := filepath.Join(s.cfg.DataDir, "exports", j.ID)
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	var list strings.Builder
-	for i, seg := range segments {
+	for i, span := range spans {
+		seg := span.Segment
 		if len(seg.Locations) == 0 {
 			continue
 		}
@@ -300,23 +310,17 @@ func (s *Server) makeClip(ctx context.Context, j *Job) error {
 		if filename == "" || e != nil {
 			return errors.New("录像副本暂时不可用")
 		}
-		start, end := seg.Start, seg.End
-		if !j.Start.IsZero() && j.Start.After(start) {
-			start = j.Start
-		}
-		if !j.End.IsZero() && j.End.Before(end) {
-			end = j.End
-		}
+		start, end := span.Start, span.End
 		if !end.After(start) {
 			continue
 		}
 		part := filepath.Join(dir, fmt.Sprintf("part-%06d.mp4", i))
 		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", fmt.Sprintf("%.6f", start.Sub(seg.Start).Seconds()), "-i", filename, "-t", fmt.Sprintf("%.6f", end.Sub(start).Seconds()), "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", part}
-		if e = exec.CommandContext(ctx, s.cfg.FFmpeg, args...).Run(); e != nil {
+		if e = s.runMedia(ctx, args...); e != nil {
 			return errors.New("兼容转码失败，请检查 FFmpeg 的 H.264 编码支持")
 		}
 		list.WriteString(concatPath(part))
-		s.progress(j, (i+1)*90/len(segments))
+		s.progress(j, (i+1)*90/len(spans))
 		if s.cacheUsed() > s.cfg.CacheBytes {
 			return errors.New("转码已停止，本地缓存配额不足")
 		}
@@ -327,7 +331,7 @@ func (s *Server) makeClip(ctx context.Context, j *Job) error {
 	}
 	out := filepath.Join(dir, "video.mp4")
 	tmp := filepath.Join(dir, "video.writing.mp4")
-	if e := exec.CommandContext(ctx, s.cfg.FFmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", listName, "-c", "copy", "-movflags", "+faststart", tmp).Run(); e != nil {
+	if e := s.runMedia(ctx, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", listName, "-c", "copy", "-movflags", "+faststart", tmp); e != nil {
 		return errors.New("录像合并失败")
 	}
 	if e := os.Rename(tmp, out); e != nil {
@@ -339,15 +343,19 @@ func (s *Server) makeClip(ctx context.Context, j *Job) error {
 			_ = os.Remove(filepath.Join(dir, entry.Name()))
 		}
 	}
+	complete = true
 	j.Artifact = out
 	return nil
 }
 func (s *Server) recoverPending() {
 	s.recoverSessions()
+	s.enqueuePending()
+}
+func (s *Server) enqueuePending() {
 	jobs, _ := readAll[Job](s.store, "jobs")
 	known := map[string]bool{}
 	for _, j := range jobs {
-		if j.Kind == "ingest" {
+		if j.Kind == "ingest" && j.State != "completed" {
 			known[j.Source] = true
 		}
 	}

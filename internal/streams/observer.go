@@ -11,6 +11,9 @@ var dialObservers struct {
 // OnProducerDial observes connection results without changing stream behavior.
 // Callbacks must be brief and must not re-enter a producer.
 func OnProducerDial(fn func(source string, err error)) func() {
+	if fn == nil {
+		return func() {}
+	}
 	dialObservers.Lock()
 	defer dialObservers.Unlock()
 	dialObservers.next++

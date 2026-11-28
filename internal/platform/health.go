@@ -56,6 +56,13 @@ func (s *Server) healthList() []Health {
 	sort.Slice(v, func(i, j int) bool { return v[i].ID < v[j].ID })
 	return v
 }
+func (s *Server) persistHealth(id string) {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	if h, ok := s.health[id]; ok {
+		_ = s.store.put("health", id, h)
+	}
+}
 func quietAt(cfg Settings, now time.Time) bool {
 	if cfg.QuietStart == "" || cfg.QuietEnd == "" || cfg.QuietStart == cfg.QuietEnd {
 		return false
@@ -90,13 +97,17 @@ func (s *Server) raise(rule, scope, message, severity string) {
 	var a Alert
 	_ = s.store.get("alerts", id, &a)
 	now := time.Now().UTC()
-	fresh := a.State != "active"
+	state := "active"
+	if severity == "info" {
+		state = "notice"
+	}
+	fresh := a.State != state
 	if fresh {
 		a = Alert{ID: id, Rule: rule, Scope: scope, First: now, Count: 0}
 	}
 	a.Last = now
 	a.Count++
-	a.State = "active"
+	a.State = state
 	a.Message = message
 	a.Severity = severity
 	_ = s.store.put("alerts", id, a)
@@ -178,9 +189,18 @@ func (s *Server) reconcile() {
 	}
 	enabled := map[string]Policy{}
 	for _, p := range policies {
+		if !p.Enabled {
+			s.resolve("policy_storage", p.ID)
+		}
 		if p.Enabled {
 			if _, ok := s.channel(p.ID); ok {
-				enabled[p.ID] = p
+				if l, e := s.library(p.LibraryID); e == nil && l.Writable {
+					enabled[p.ID] = p
+					s.resolve("policy_storage", p.ID)
+				} else {
+					s.setHealth(p.ID, func(h *Health) { h.State = "storage_unavailable"; h.Reason = "目标库不可写，录像已暂停" })
+					s.raise("policy_storage", p.ID, "录像目标库不可写，录像已暂停", "warning")
+				}
 			}
 		}
 	}
@@ -208,6 +228,11 @@ func (s *Server) reconcile() {
 	}
 }
 func (s *Server) inspectHealth() {
+	defer func() {
+		for _, current := range s.healthList() {
+			s.persistHealth(current.ID)
+		}
+	}()
 	policies, _ := readAll[Policy](s.store, "policies")
 	enabled := map[string]bool{}
 	for _, p := range policies {
@@ -216,7 +241,6 @@ func (s *Server) inspectHealth() {
 	for _, h := range s.healthList() {
 		if !enabled[h.ID] {
 			s.setHealth(h.ID, func(h *Health) { h.State = "idle"; h.Reason = "录像已暂停" })
-			_ = s.store.put("health", h.ID, h)
 			s.resolve("stalled", h.ID)
 			s.resolve("seal", h.ID)
 			continue
@@ -245,7 +269,6 @@ func (s *Server) inspectHealth() {
 				s.resolve("seal", h.ID)
 			}
 		}
-		_ = s.store.put("health", h.ID, h)
 	}
 }
 func (s *Server) maintenance() {
@@ -273,14 +296,21 @@ func (s *Server) maintenance() {
 			if l.State == "unchecked" || l.State == "needs_relink" {
 				continue
 			}
-			if e := s.checkLibrary(ctx, l); e != nil {
-				s.raise("storage", l.ID, e.Error(), "critical")
-				l.State = "unavailable"
+			checkErr := s.checkLibrary(ctx, l)
+			state := "ready"
+			if checkErr != nil {
+				state = "unavailable"
+			}
+			var e error
+			l, e = s.updateLibraryState(l, state)
+			if e != nil {
+				continue
+			}
+			if checkErr != nil {
+				s.raise("storage", l.ID, checkErr.Error(), "critical")
 			} else {
 				s.resolve("storage", l.ID)
-				l.State = "ready"
 			}
-			_ = s.store.put("libraries", l.ID, l)
 			if l.State == "ready" && l.Writable {
 				s.prune(ctx, l)
 			}
@@ -292,6 +322,7 @@ func (s *Server) maintenance() {
 	}()
 }
 func (s *Server) retryIngest() {
+	s.enqueuePending()
 	jobs, _ := readAll[Job](s.store, "jobs")
 	for _, j := range jobs {
 		if j.Kind == "ingest" && j.State == "failed" && j.Attempt < 5 && time.Since(j.Updated) > time.Duration(j.Attempt)*time.Minute {
@@ -347,12 +378,14 @@ func (s *Server) releaseNotifications() {
 	}
 }
 func (s *Server) prune(ctx context.Context, l Library) {
-	if l.RetentionDays <= 0 {
-		return
-	}
-	cutoff := time.Now().UTC().Add(-time.Duration(l.RetentionDays) * 24 * time.Hour)
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
+	current, e := s.library(l.ID)
+	if e != nil || !current.Writable || current.State != "ready" || current.RetentionDays <= 0 {
+		return
+	}
+	l = current
+	cutoff := time.Now().UTC().Add(-time.Duration(l.RetentionDays) * 24 * time.Hour)
 	s.jobsMu.Lock()
 	defer s.jobsMu.Unlock()
 	for id := range s.activeJobs {
@@ -408,6 +441,10 @@ func (s *Server) pruneCache() {
 	// Finalized source recordings live in libraries, never here. Keep export downloads for 24h.
 	jobs, _ := readAll[Job](s.store, "jobs")
 	for _, j := range jobs {
+		if validateID(j.ID) == nil && (j.Kind == "replay" || j.Kind == "export") && (j.State == "failed" || j.State == "interrupted") {
+			_ = os.RemoveAll(filepath.Join(s.cfg.DataDir, "exports", j.ID))
+		}
+
 		if j.State == "completed" && (j.Kind == "replay" || j.Kind == "export") && time.Since(j.Updated) > 24*time.Hour && within(filepath.Join(s.cfg.DataDir, "exports"), j.Artifact) {
 			_ = os.RemoveAll(filepath.Dir(j.Artifact))
 			j.State = "expired"

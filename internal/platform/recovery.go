@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -111,7 +112,79 @@ func (s *Server) createSnapshot(ctx context.Context, j *Job) error {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}
+	filename := filepath.Join(dir, j.ID+".zip")
+	if !completeSnapshot(filename) {
+		var pages, pageSize int64
+		if e := s.store.db.QueryRow("PRAGMA page_count").Scan(&pages); e != nil {
+			return e
+		}
+		if e := s.store.db.QueryRow("PRAGMA page_size").Scan(&pageSize); e != nil {
+			return e
+		}
+		if e := s.cacheBudget(2 * pages * pageSize); e != nil {
+			return e
+		}
+		if e := s.writeSnapshot(ctx, j, dir, filename); e != nil {
+			return e
+		}
+	}
+	j.Artifact = filename
+	if j.Target != "" {
+		s.mutationMu.Lock()
+		defer s.mutationMu.Unlock()
+		l, e := s.library(j.Target)
+		if e != nil {
+			return errors.New("备份目标库不存在")
+		}
+		n, sha, e := hashFile(filename)
+		if e != nil {
+			return e
+		}
+		r, e := os.Open(filename)
+		if e != nil {
+			return e
+		}
+		key := ".backups/" + j.ID + ".zip"
+		e = s.writeObject(ctx, l, key, r, n, sha)
+		r.Close()
+		if e == nil {
+			e = s.verifyObject(ctx, l, key, n, sha)
+		}
+		if e != nil {
+			return errors.New("元数据备份上传失败，本地备份文件已保留")
+		}
+	}
+	return nil
+}
+
+// Keep a successfully generated recovery point stable while retrying an upload.
+func completeSnapshot(filename string) bool {
+	z, e := zip.OpenReader(filename)
+	if e != nil {
+		return false
+	}
+	defer z.Close()
+	seen := map[string]bool{}
+	for _, entry := range z.File {
+		if (entry.Name != "recovery.json" && entry.Name != "platform.db") || seen[entry.Name] {
+			return false
+		}
+		r, e := entry.Open()
+		if e != nil {
+			return false
+		}
+		_, e = io.Copy(io.Discard, r)
+		r.Close()
+		if e != nil {
+			return false
+		}
+		seen[entry.Name] = true
+	}
+	return seen["recovery.json"] && seen["platform.db"]
+}
+func (s *Server) writeSnapshot(ctx context.Context, j *Job, dir, filename string) error {
 	dbname := filepath.Join(dir, j.ID+".snapshot.db")
+	_ = os.Remove(dbname) // An interrupted VACUUM can leave an incomplete temporary database.
 	defer os.Remove(dbname)
 	if e := s.store.snapshot(ctx, dbname); e != nil {
 		return errors.New("数据库一致性快照失败")
@@ -127,11 +200,17 @@ func (s *Server) createSnapshot(ctx context.Context, j *Job) error {
 	if e != nil {
 		return e
 	}
-	filename := filepath.Join(dir, j.ID+".zip")
-	f, e := os.OpenFile(filename, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	tmp, e := os.CreateTemp(dir, ".snapshot-*.writing")
 	if e != nil {
 		return e
 	}
+	tempName := tmp.Name()
+	defer os.Remove(tempName)
+	if e = tmp.Chmod(0600); e != nil {
+		tmp.Close()
+		return e
+	}
+	f := tmp
 	z := zip.NewWriter(f)
 	meta, e := z.Create("recovery.json")
 	if e == nil {
@@ -150,6 +229,9 @@ func (s *Server) createSnapshot(ctx context.Context, j *Job) error {
 		}
 	}
 	ze := z.Close()
+	if e == nil {
+		e = f.Sync()
+	}
 	ce := f.Close()
 	if e != nil {
 		return e
@@ -160,31 +242,7 @@ func (s *Server) createSnapshot(ctx context.Context, j *Job) error {
 	if ce != nil {
 		return ce
 	}
-	j.Artifact = filename
-	if j.Target != "" {
-		l, e := s.library(j.Target)
-		if e != nil {
-			return errors.New("备份目标库不存在")
-		}
-		n, sha, e := hashFile(filename)
-		if e != nil {
-			return e
-		}
-		r, e := os.Open(filename)
-		if e != nil {
-			return e
-		}
-		key := ".backups/" + time.Now().UTC().Format("20060102T150405Z") + "-" + j.ID + ".zip"
-		e = s.writeObject(ctx, l, key, r, n, sha)
-		r.Close()
-		if e == nil {
-			e = s.verifyObject(ctx, l, key, n, sha)
-		}
-		if e != nil {
-			return errors.New("元数据备份上传失败，本地备份文件已保留")
-		}
-	}
-	return nil
+	return os.Rename(tempName, filename)
 }
 func (s *Server) stageRecovery(reader io.Reader) (recoveryPreview, error) {
 	var preview recoveryPreview
@@ -224,6 +282,12 @@ func (s *Server) stageRecovery(reader io.Reader) (recoveryPreview, error) {
 		dec := json.NewDecoder(io.LimitReader(r, 128<<20))
 		dec.DisallowUnknownFields()
 		e = dec.Decode(&bundle)
+		if e == nil {
+			var extra any
+			if tail := dec.Decode(&extra); tail != io.EOF {
+				e = errors.New("恢复清单含有额外数据或校验失败")
+			}
+		}
 		r.Close()
 		if e != nil {
 			return preview, errors.New("无法读取恢复包清单")
@@ -288,7 +352,7 @@ func validateBundle(b recoveryBundle) error {
 		}
 	}
 	for _, l := range b.Libraries {
-		if validateID(l.ID) != nil || libs[l.ID] || strings.TrimSpace(l.Name) == "" || len(l.Name) > 200 || l.RetentionDays < 0 || l.QuotaBytes < 0 || (l.Type != "local" && l.Type != "mount" && l.Type != "external" && l.Type != "s3") {
+		if validateID(l.ID) != nil || libs[l.ID] || strings.TrimSpace(l.Name) == "" || len(l.Name) > 200 || l.RetentionDays < 0 || l.RetentionDays > 36500 || l.QuotaBytes < 0 || (l.Type != "local" && l.Type != "mount" && l.Type != "external" && l.Type != "s3") {
 			return errors.New("恢复包中的录像库配置无效")
 		}
 		if l.Type == "s3" {
@@ -309,7 +373,7 @@ func validateBundle(b recoveryBundle) error {
 		segs[seg.ID] = true
 		for _, loc := range seg.Locations {
 			key := loc.LibraryID + ":" + loc.Key
-			if validateID(loc.ID) != nil || !libs[loc.LibraryID] || loc.SegmentID != seg.ID || !safeKey(loc.Key) || loc.Size < 1 || len(loc.SHA256) != 64 || locations[loc.ID] || keys[key] {
+			if validateID(loc.ID) != nil || !libs[loc.LibraryID] || loc.SegmentID != seg.ID || !safeKey(loc.Key) || loc.Size < 1 || !validDigest(loc.SHA256) || locations[loc.ID] || keys[key] {
 				return errors.New("恢复包中的文件位置无效")
 			}
 			locations[loc.ID] = true
@@ -322,7 +386,7 @@ func validateBundle(b recoveryBundle) error {
 		}
 	}
 	for _, p := range b.BackupPolicies {
-		if validateID(p.ID) != nil || !libs[p.Target] || p.Source != "" && !libs[p.Source] || p.IntervalHours < 1 {
+		if validateID(p.ID) != nil || !libs[p.Target] || p.Source != "" && !libs[p.Source] || p.IntervalHours < 1 || p.IntervalHours > 168 || p.Source == p.Target {
 			return errors.New("恢复包中的备份策略无效")
 		}
 	}
@@ -343,7 +407,7 @@ func (s *Server) allowedPath(p string) bool {
 		}
 		a, e = filepath.EvalSymlinks(a)
 		if e == nil && p != a && within(a, p) {
-			return !within(s.cfg.DataDir, p) || within(filepath.Join(s.cfg.DataDir, "libraries"), p)
+			return !within(p, s.cfg.DataDir) && (!within(s.cfg.DataDir, p) || within(filepath.Join(s.cfg.DataDir, "libraries"), p))
 		}
 	}
 	return false
@@ -409,7 +473,7 @@ func (s *Server) applyRecovery(id string) (string, error) {
 		return "", e
 	}
 	defer tx.Rollback()
-	for _, q := range []string{"DELETE FROM locations", "DELETE FROM segments", "DELETE FROM records WHERE kind IN ('libraries','policies','backup_policies','settings','bookmarks')"} {
+	for _, q := range []string{"DELETE FROM locations", "DELETE FROM segments", "DELETE FROM records WHERE kind IN ('libraries','policies','backup_policies','settings','bookmarks','restored_channels','channels')"} {
 		if _, e = tx.Exec(q); e != nil {
 			return "", e
 		}
@@ -454,6 +518,14 @@ func (s *Server) applyRecovery(id string) (string, error) {
 			return "", e
 		}
 	}
+	for _, c := range b.Channels {
+		if e = put("restored_channels", c.ID, c); e != nil {
+			return "", e
+		}
+		if e = put("channels", c.ID, c); e != nil {
+			return "", e
+		}
+	}
 	for _, seg := range b.Segments {
 		locs := seg.Locations
 		seg.Locations = nil
@@ -470,9 +542,6 @@ func (s *Server) applyRecovery(id string) (string, error) {
 	}
 	if e = tx.Commit(); e != nil {
 		return "", e
-	}
-	for _, c := range b.Channels {
-		_ = s.store.put("restored_channels", c.ID, c)
 	}
 	s.restoreChannels(b.Channels)
 	previous.ExpectedRevision = s.configRevision()
@@ -492,7 +561,14 @@ func (s *Server) applyRecovery(id string) (string, error) {
 }
 
 func validSource(v SourceConfig) bool {
-	if !strings.Contains("||relay|lan|tcp|udp|", "|"+v.Transport+"|") || !strings.Contains("||0|1|2|3|", "|"+v.Quality+"|") {
+	switch v.Transport {
+	case "", "relay", "lan", "tcp", "udp":
+	default:
+		return false
+	}
+	switch v.Quality {
+	case "", "0", "1", "2", "3":
+	default:
 		return false
 	}
 	if len(v.Name) < 1 || len(v.Name) > 100 || strings.ContainsAny(v.Name, "/?#\\\x00 \t\r\n") || len(v.AccountRef) < 1 || len(v.AccountRef) > 30 || len(v.DID) < 1 || len(v.DID) > 30 || len(v.Model) < 1 || len(v.Model) > 100 {
@@ -503,7 +579,12 @@ func validSource(v SourceConfig) bool {
 			return false
 		}
 	}
-	if !strings.Contains("|cn|de|ru|sg|us|tw|i2|tr|", "|"+v.Region+"|") || strings.ContainsAny(v.Host, "/?#@\\\x00 ") || len(v.Host) < 1 || len(v.Host) > 255 {
+	switch v.Region {
+	case "cn", "de", "ru", "sg", "us", "tw", "i2", "tr":
+	default:
+		return false
+	}
+	if strings.ContainsAny(v.Host, "/?#@\\\x00 \t\r\n") || len(v.Host) < 1 || len(v.Host) > 255 {
 		return false
 	}
 	return v.Channel == "" || v.Channel == "0" || v.Channel == "1"
@@ -516,6 +597,7 @@ func (s *Server) configRevision() string {
 		libs[i].State = ""
 	}
 	policies, _ := readAll[Policy](s.store, "policies")
+	channels, _ := readAll[Channel](s.store, "channels")
 	backups, _ := readAll[BackupPolicy](s.store, "backup_policies")
 	for i := range backups {
 		backups[i].LastRun = time.Time{}
@@ -525,7 +607,8 @@ func (s *Server) configRevision() string {
 		Policies  []Policy
 		Backups   []BackupPolicy
 		Settings  Settings
-	}{libs, policies, backups, s.settings()})
+		Channels  []Channel
+	}{libs, policies, backups, s.settings(), channels})
 	return stable(string(b))
 }
 func sourceURL(v SourceConfig) string {
@@ -543,26 +626,50 @@ func sourceURL(v SourceConfig) string {
 	return u.String()
 }
 func (s *Server) restoreChannels(channels []Channel) {
-	changed := false
+	desired := map[string][]string{}
 	for _, c := range channels {
 		for _, v := range c.Sources {
-			if validSource(v) && streams.Get(v.Name) == nil {
-				if _, e := streams.New(v.Name, sourceURL(v)); e == nil {
-					changed = true
+			if validSource(v) {
+				raw := sourceURL(v)
+				if !slices.Contains(desired[v.Name], raw) {
+					desired[v.Name] = append(desired[v.Name], raw)
 				}
 			}
 		}
 	}
-	if changed {
-		s.channels = discoverChannels()
-		for _, c := range s.channels {
-			s.healthMu.Lock()
-			if _, ok := s.health[c.ID]; !ok {
-				s.health[c.ID] = Health{ID: c.ID, State: "unknown", Reason: "恢复后待检测"}
+	current := streams.GetAllSources()
+	changed := false
+	for name, owned := range s.managedSources {
+		if !slices.Equal(owned, desired[name]) {
+			if slices.Equal(current[name], owned) {
+				streams.Delete(name)
+				delete(current, name)
+				changed = true
 			}
-			s.healthMu.Unlock()
-			_ = s.store.put("channels", c.ID, c)
+			delete(s.managedSources, name)
 		}
+	}
+	for name, sources := range desired {
+		if s.configuredSources[name] || streams.Get(name) != nil {
+			continue
+		}
+		if _, e := streams.New(name, sources...); e == nil {
+			s.managedSources[name] = append([]string{}, sources...)
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	s.channels = discoverChannels()
+	_, _ = s.store.db.Exec("DELETE FROM records WHERE kind='channels'")
+	for _, c := range s.channels {
+		s.healthMu.Lock()
+		if _, ok := s.health[c.ID]; !ok {
+			s.health[c.ID] = Health{ID: c.ID, State: "unknown", Reason: "恢复后待检测"}
+		}
+		s.healthMu.Unlock()
+		_ = s.store.put("channels", c.ID, c)
 	}
 }
 func (s *Server) serveArtifact(w http.ResponseWriter, r *http.Request, id string) {

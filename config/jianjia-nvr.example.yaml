@@ -1,0 +1,33 @@
+# Copy to jianjia-nvr.yaml; configure real device values locally.
+# Empty streams and xiaomi maps let the interface start without credentials.
+streams: {}
+xiaomi: {}
+
+# Xiaomi source examples (replace placeholders before enabling):
+# streams:
+#   c700: xiaomi://ACCOUNT_ID:cn@CAMERA_IP?did=DEVICE_ID&model=chuangmi.camera.81ac1
+#   c700-relay: xiaomi://ACCOUNT_ID:cn@relay?did=DEVICE_ID&model=chuangmi.camera.81ac1&transport=relay
+# xiaomi:
+#   "ACCOUNT_ID": "${XIAOMI_TOKEN}"
+
+api:
+  listen: 127.0.0.1:11984
+rtsp:
+  listen: 127.0.0.1:11554
+webrtc:
+  listen: 127.0.0.1:11555
+log:
+  level: info
+
+platform:
+  enabled: true
+  data_dir: ./platform-data
+  segment_seconds: 60
+  cache_bytes: 21474836480
+  # Default: <data_dir>/libraries. Custom allowed roots must be absolute paths.
+  # library_roots:
+  #   - /absolute/path/to/recordings
+  # credentials:
+  #   archive:
+  #     access_key: "${S3_ACCESS_KEY}"
+  #     secret_key: "${S3_SECRET_KEY}"

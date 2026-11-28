@@ -1,0 +1,87 @@
+name: Jianjia NVR CI
+
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jianjia-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/platform/package-lock.json
+      - name: Install media tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+      - name: Build interface
+        run: |
+          npm --prefix web/platform ci
+          npm --prefix web/platform run build
+          git diff --exit-code -- internal/platform/ui
+      - name: Start isolated S3 service
+        run: |
+          docker run -d --name jianjia-ci-s3 \
+            -p 127.0.0.1:19333:8333 \
+            -v "$PWD/.github/testdata/s3-auth.json:/etc/s3-auth.json:ro" \
+            chrislusf/seaweedfs:4.02 server \
+            -dir=/tmp -s3 -s3.config=/etc/s3-auth.json \
+            -ip=localhost -ip.bind=0.0.0.0 \
+            -master.volumeSizeLimitMB=32 -volume.max=32 \
+            -volume.minFreeSpace=1MiB -master.telemetry=false
+          for attempt in $(seq 1 60); do
+            if curl --silent --output /dev/null --fail http://127.0.0.1:19333/; then
+              exit 0
+            fi
+            # The S3 root may require authentication; any HTTP response proves readiness.
+            if curl --silent --output /dev/null http://127.0.0.1:19333/; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs jianjia-ci-s3
+          exit 1
+      - name: Regression and integration tests
+        env:
+          JIANJIA_TEST_S3: http://127.0.0.1:19333
+        run: |
+          go test -race -count=1 ./internal/platform ./internal/xiaomi ./pkg/xiaomi/... ./cmd/xiaomi-probe
+          go test -race ./internal/streams -run TestProducerDialObserver
+          go vet ./internal/platform ./internal/xiaomi ./cmd/xiaomi-probe
+      - name: Build portable binaries
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p dist
+          GOOS=linux GOARCH=amd64 go build -trimpath -o dist/jianjia-nvr-linux-amd64 .
+          GOOS=linux GOARCH=arm64 go build -trimpath -o dist/jianjia-nvr-linux-arm64 .
+          GOOS=darwin GOARCH=arm64 go build -trimpath -o dist/jianjia-nvr-darwin-arm64 .
+          GOOS=windows GOARCH=amd64 go build -trimpath -o dist/jianjia-nvr-windows-amd64.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jianjia-nvr-binaries
+          path: dist/
+      - name: S3 diagnostics
+        if: failure()
+        run: docker logs --tail 100 jianjia-ci-s3 || true
+      - name: Stop test service
+        if: always()
+        run: docker rm -f jianjia-ci-s3 || true

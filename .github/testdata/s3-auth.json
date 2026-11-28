@@ -1,0 +1,20 @@
+{
+  "identities": [
+    {
+      "name": "ci-only",
+      "credentials": [
+        {
+          "accessKey": "test-only-access",
+          "secretKey": "test-only-secret"
+        }
+      ],
+      "actions": [
+        "Admin",
+        "Read",
+        "Write",
+        "List",
+        "Tagging"
+      ]
+    }
+  ]
+}

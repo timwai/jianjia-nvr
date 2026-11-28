@@ -98,6 +98,9 @@ func (s *Server) supervise(ctx context.Context, p Policy) {
 	}
 }
 func (s *Server) record(ctx context.Context, p Policy) error {
+	defer s.persistHealth(p.ID)
+	recordCtx, cancelRecord := context.WithCancel(ctx)
+	defer cancelRecord()
 	channel, ok := s.channel(p.ID)
 	if !ok {
 		return errors.New("摄像头已移除")
@@ -121,8 +124,8 @@ func (s *Server) record(ctx context.Context, p Policy) error {
 		return errors.New("录像库配额已用尽")
 	}
 	s.resolve("quota", library.ID)
-	if s.cacheUsed() > s.cfg.CacheBytes {
-		return errors.New("本地暂存空间已满，请处理积压任务")
+	if e = s.cacheBudget(0); e != nil {
+		return e
 	}
 	s.resolve("cache", "stage")
 	dir := filepath.Join(s.cfg.DataDir, "stage", channel.ID, uid())
@@ -138,7 +141,7 @@ func (s *Server) record(ctx context.Context, p Policy) error {
 	if stream == "" {
 		stream = channel.Stream
 	}
-	cmd := exec.CommandContext(ctx, s.cfg.FFmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+	cmd := exec.CommandContext(recordCtx, s.cfg.FFmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
 		"-rtsp_transport", "tcp", "-timeout", "20000000", "-i", s.rtspURL(stream),
 		"-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
 		"-f", "segment", "-segment_format", "matroska", "-segment_time", strconv.Itoa(s.cfg.SegmentSeconds),
@@ -286,12 +289,12 @@ func (s *Server) record(ctx context.Context, p Policy) error {
 			s.resolve("auth", p.ID)
 		case <-ticker.C:
 			seal()
-			if s.cacheUsed() > s.cfg.CacheBytes {
-				_ = cmd.Cancel()
+			if budgetErr := s.cacheBudget(0); budgetErr != nil {
+				cancelRecord()
 				<-done
 				<-progressDone
 				seal()
-				return errors.New("暂存空间已满，录像已暂停以保留现有分片")
+				return budgetErr
 			}
 		case e := <-done:
 			<-progressDone
@@ -321,7 +324,7 @@ func (s *Server) record(ctx context.Context, p Policy) error {
 }
 func (s *Server) cacheUsed() int64 {
 	var n int64
-	for _, sub := range []string{"stage", "cache", "exports"} {
+	for _, sub := range []string{"stage", "cache", "exports", "recovery"} {
 		_ = filepath.WalkDir(filepath.Join(s.cfg.DataDir, sub), func(p string, d os.DirEntry, e error) error {
 			if e == nil && !d.IsDir() {
 				if i, e := d.Info(); e == nil {
@@ -334,6 +337,9 @@ func (s *Server) cacheUsed() int64 {
 	return n
 }
 func (s *Server) materialize(ctx context.Context, loc Location) (string, error) {
+	if !safeKey(loc.Key) || !validDigest(loc.SHA256) || loc.Size <= 0 {
+		return "", errors.New("录像位置或校验值无效")
+	}
 	l, e := s.library(loc.LibraryID)
 	if e != nil {
 		return "", e
@@ -349,6 +355,9 @@ func (s *Server) materialize(ctx context.Context, loc Location) (string, error) 
 		if e != nil || !within(l.Path, p) {
 			return "", errors.New("录像路径不可访问")
 		}
+		if n, sha, e := hashFile(p); e != nil || n != loc.Size || sha != loc.SHA256 {
+			return "", errors.New("本地录像副本校验失败")
+		}
 		return p, nil
 	}
 	s.cacheMu.Lock()
@@ -358,8 +367,8 @@ func (s *Server) materialize(ctx context.Context, loc Location) (string, error) 
 		_ = os.Chtimes(name, time.Now(), time.Now())
 		return name, nil
 	}
-	if loc.Size <= 0 || s.cacheUsed()+loc.Size > s.cfg.CacheBytes {
-		return "", errors.New("本地缓存容量不足")
+	if e = s.cacheBudget(loc.Size); e != nil {
+		return "", e
 	}
 	if e = os.MkdirAll(filepath.Dir(name), 0700); e != nil {
 		return "", e

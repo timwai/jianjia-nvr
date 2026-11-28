@@ -47,25 +47,29 @@ type Config struct {
 	Credentials    map[string]Credential `yaml:"credentials"`
 }
 type Server struct {
-	cfg        Config
-	store      *Store
-	ctx        context.Context
-	cancel     context.CancelFunc
-	channels   []Channel
-	runMu      sync.Mutex
-	runs       map[string]context.CancelFunc
-	runDone    map[string]chan struct{}
-	jobsMu     sync.Mutex
-	activeJobs map[string]bool
-	healthMu   sync.Mutex
-	health     map[string]Health
-	wg         sync.WaitGroup
-	mutationMu sync.Mutex
-	alertMu    sync.Mutex
-	cacheMu    sync.Mutex
-	jobQueueMu sync.Mutex
-	controlMu  sync.RWMutex
-	unobserve  func()
+	cfg               Config
+	store             *Store
+	ctx               context.Context
+	cancel            context.CancelFunc
+	channels          []Channel
+	runMu             sync.Mutex
+	runs              map[string]context.CancelFunc
+	runDone           map[string]chan struct{}
+	jobsMu            sync.Mutex
+	activeJobs        map[string]bool
+	healthMu          sync.Mutex
+	health            map[string]Health
+	wg                sync.WaitGroup
+	mutationMu        sync.Mutex
+	alertMu           sync.Mutex
+	cacheMu           sync.Mutex
+	jobQueueMu        sync.Mutex
+	controlMu         sync.RWMutex
+	unobserve         func()
+	configuredSources map[string]bool
+	managedSources    map[string][]string
+	storageMu         sync.Mutex
+	s3Clients         map[string]s3ClientEntry
 }
 
 func Init() {
@@ -144,6 +148,13 @@ func NewServer(cfg Config, channels []Channel) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{cfg: cfg, store: st, ctx: ctx, cancel: cancel, channels: channels, runs: map[string]context.CancelFunc{}, runDone: map[string]chan struct{}{}, activeJobs: map[string]bool{}, health: map[string]Health{}}
+	s.configuredSources = map[string]bool{}
+	s.managedSources = map[string][]string{}
+	for _, c := range channels {
+		for _, name := range c.Alternatives {
+			s.configuredSources[name] = true
+		}
+	}
 	libs, err := readAll[Library](st, "libraries")
 	if err != nil {
 		st.db.Close()
@@ -175,6 +186,18 @@ func NewServer(cfg Config, channels []Channel) (*Server, error) {
 			_ = st.put("jobs", j.ID, j)
 		}
 	}
+	alerts, _ := readAll[Alert](st, "alerts")
+	for _, a := range alerts {
+		if a.Severity == "info" && a.State == "active" {
+			a.State = "notice"
+			_ = st.put("alerts", a.ID, a)
+		}
+	}
+	if _, err = st.db.Exec("DELETE FROM records WHERE kind='channels'"); err != nil {
+		st.db.Close()
+		cancel()
+		return nil, err
+	}
 	for _, c := range channels {
 		var h Health
 		_ = st.get("health", c.ID, &h)
@@ -197,6 +220,11 @@ func (s *Server) Close() error {
 	}
 	s.runMu.Unlock()
 	s.wg.Wait()
+	s.storageMu.Lock()
+	for _, entry := range s.s3Clients {
+		entry.transport.CloseIdleConnections()
+	}
+	s.storageMu.Unlock()
 	return s.store.db.Close()
 }
 func discoverChannels() []Channel {

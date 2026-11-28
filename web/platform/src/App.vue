@@ -17,7 +17,14 @@ const tabs = [
   ["backups", "备份任务", "⇅"],
   ["settings", "设置", "⚙"],
 ];
-const page = ref(location.hash.slice(1) || "overview");
+function routeFromHash() {
+  const name = location.hash.slice(1);
+  return tabs.some((t) => t[0] === name) ? name : "overview";
+}
+const page = ref(routeFromHash());
+function syncRoute() {
+  page.value = routeFromHash();
+}
 const titles: Item = {
   overview: ["每一刻，都有迹可循。", "查看摄像头、录像和备份的实际状态。"],
   live: ["家，就在眼前。", "选择画面开始观看，可同时查看双镜头。"],
@@ -45,6 +52,8 @@ const loading = ref(true),
   busy = ref("");
 const settings = reactive<Item>({});
 let settingsLoaded = false;
+let selectionInitialized = false,
+  segmentRequest = 0;
 const alertOpen = ref(false),
   showRecovered = ref(false),
   watching = ref<string[]>([]);
@@ -75,6 +84,8 @@ const recovery = ref<Item>(),
   fileInput = ref<HTMLInputElement>();
 let timer: ReturnType<typeof setInterval>;
 let refreshCount = 0;
+let refreshing = false,
+  disposed = false;
 const API = new URL("../api/platform/", location.href).href;
 async function api(path: string, method = "GET", value?: unknown) {
   const headers: Record<string, string> = {};
@@ -165,6 +176,7 @@ const names: Item = {
   interrupted: "已中断",
   expired: "已过期",
   active: "待处理",
+  notice: "提示",
   recovered: "已恢复",
   local: "本地目录",
   mount: "挂载目录",
@@ -180,7 +192,10 @@ const activeAlerts = computed(() =>
 );
 const visibleAlerts = computed(() =>
   data.value.alerts
-    .filter((a: Item) => showRecovered.value || a.state === "active")
+    .filter(
+      (a: Item) =>
+        showRecovered.value || a.state === "active" || a.state === "notice",
+    )
     .sort((a: Item, b: Item) => +new Date(b.last) - +new Date(a.last)),
 );
 const jobNames: Item = {
@@ -252,16 +267,21 @@ function barStyle(s: Item) {
   };
 }
 async function refresh() {
+  if (refreshing || disposed) return;
+  refreshing = true;
   try {
     const v = await api("state");
+    if (disposed) return;
     data.value = v;
     connected.value = true;
     if (!settingsLoaded) {
       Object.assign(settings, v.settings);
       settingsLoaded = true;
     }
-    if (!selectedChannel.value && v.channels.length)
+    if (!selectionInitialized && v.channels.length) {
       selectedChannel.value = v.channels[0].id;
+      selectionInitialized = true;
+    }
     if (replayJob.value) {
       const j = v.jobs.find((j: Item) => j.id === replayJob.value);
       if (j?.state === "completed") {
@@ -269,6 +289,9 @@ async function refresh() {
         replayStatus.value = "";
       } else if (j?.state === "failed" || j?.state === "interrupted") {
         replayStatus.value = j.error || "回放准备失败";
+      } else if (j?.state === "expired") {
+        replayStatus.value = "回放缓存已过期，请重新选择分片";
+        replayURL.value = "";
       } else replayStatus.value = "正在准备兼容画面…";
     }
   } catch (e) {
@@ -276,10 +299,12 @@ async function refresh() {
     if (loading.value)
       error.value = e instanceof Error ? e.message : "无法连接服务";
   } finally {
+    refreshing = false;
     loading.value = false;
   }
 }
 async function loadSegments() {
+  const request = ++segmentRequest;
   try {
     const params = new URLSearchParams({
       channel: selectedChannel.value,
@@ -288,9 +313,11 @@ async function loadSegments() {
       to: dayEnd.value.toISOString(),
     });
     const v = await api("segments?" + params);
+    if (request !== segmentRequest) return;
     segments.value = v.segments;
     truncated.value = v.truncated;
   } catch (e) {
+    if (request !== segmentRequest) return;
     error.value = e instanceof Error ? e.message : "录像读取失败";
   }
 }
@@ -324,6 +351,7 @@ async function playSegment(s: Item, seek = 0) {
   await act("replay", async () => {
     activeSegment.value = s;
     replayURL.value = "";
+    replayJob.value = "";
     requestedSeek.value = seek;
     replayStatus.value = "正在准备兼容画面…";
     const j = await api("jobs", "POST", {
@@ -364,7 +392,7 @@ async function saveBookmark() {
 function localDate(s: string) {
   const d = new Date(s);
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 19);
+  return d.toISOString().slice(0, 23);
 }
 function adjacentSegment(step: number, continuous = false) {
   const list = segments.value.filter(
@@ -477,15 +505,20 @@ function keydown(e: KeyboardEvent) {
 }
 onMounted(async () => {
   window.addEventListener("keydown", keydown);
+  window.addEventListener("hashchange", syncRoute);
   await refresh();
+  if (disposed) return;
   timer = setInterval(async () => {
     await refresh();
     if (page.value === "recordings" && ++refreshCount % 3 === 0) loadSegments();
   }, 3000);
 });
 onBeforeUnmount(() => {
+  disposed = true;
+  segmentRequest++;
   clearInterval(timer);
   window.removeEventListener("keydown", keydown);
+  window.removeEventListener("hashchange", syncRoute);
 });
 </script>
 
@@ -802,7 +835,7 @@ onBeforeUnmount(() => {
             <label
               >定位时间<input
                 type="datetime-local"
-                step="1"
+                step="0.001"
                 v-model="locateTime" /></label
             ><button :disabled="!locateTime || !!busy" @click="locate()">
               定位并播放
@@ -897,12 +930,12 @@ onBeforeUnmount(() => {
             <label
               >从<input
                 type="datetime-local"
-                step="1"
+                step="0.001"
                 v-model="rangeStart" /></label
             ><label
               >至<input
                 type="datetime-local"
-                step="1"
+                step="0.001"
                 v-model="rangeEnd" /></label
             ><button
               class="primary"

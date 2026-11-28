@@ -24,3 +24,12 @@ node_modules
 package-lock.json
 !web/platform/package-lock.json
 CLAUDE.md
+
+/jianjia-nvr
+/jianjia-nvr.exe
+jianjia-nvr.yaml
+jianjia-nvr.json
+platform-data/
+dist/
+.env
+.env.*

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,9 +28,41 @@ type manifest struct {
 	Segment  Segment  `json:"segment"`
 	Location Location `json:"location"`
 }
+type s3ClientEntry struct {
+	key       string
+	client    *minio.Client
+	transport *http.Transport
+}
 
 func safeKey(key string) bool {
 	return key != "" && len(key) < 1024 && !strings.ContainsAny(key, "\\\x00") && !strings.HasPrefix(key, "/") && path.Clean(key) == key && key != "." && key != ".." && !strings.HasPrefix(key, "../")
+}
+func validDigest(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	decoded, e := hex.DecodeString(value)
+	return e == nil && len(decoded) == sha256.Size
+}
+
+// Health probes must never write an old copy of the configuration over an edit.
+func (s *Server) updateLibraryState(checked Library, state string) (Library, error) {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	current, e := s.library(checked.ID)
+	if e != nil {
+		return current, e
+	}
+	before, after := checked, current
+	before.State = ""
+	after.State = ""
+	before.UsedBytes = 0
+	after.UsedBytes = 0
+	if before != after {
+		return current, errors.New("检测期间录像库配置已变化，请重新检测")
+	}
+	current.State = state
+	return current, s.store.put("libraries", current.ID, current)
 }
 func within(root, name string) bool {
 	rel, e := filepath.Rel(root, name)
@@ -39,7 +72,7 @@ func (s *Server) validateLibrary(l *Library) error {
 	if validateID(l.ID) != nil || strings.TrimSpace(l.Name) == "" {
 		return errors.New("请填写有效的名称")
 	}
-	if l.RetentionDays < 0 || l.QuotaBytes < 0 {
+	if l.RetentionDays < 0 || l.RetentionDays > 36500 || l.QuotaBytes < 0 {
 		return errors.New("容量和保留天数不能为负数")
 	}
 	if l.Type == "s3" {
@@ -99,7 +132,7 @@ func (s *Server) validateLibrary(l *Library) error {
 		return errors.New("目录必须位于 platform.library_roots 允许的根目录之下")
 	}
 	// Runtime databases, credentials and cache must never be exposed as a library.
-	if within(s.cfg.DataDir, p) && !within(filepath.Join(s.cfg.DataDir, "libraries"), p) {
+	if within(p, s.cfg.DataDir) || (within(s.cfg.DataDir, p) && !within(filepath.Join(s.cfg.DataDir, "libraries"), p)) {
 		return errors.New("不能将平台运行目录用作录像库")
 	}
 	libs, e := readAll[Library](s.store, "libraries")
@@ -185,7 +218,26 @@ func (s *Server) s3(l Library) (*minio.Client, error) {
 	if l.PathStyle {
 		lookup = minio.BucketLookupPath
 	}
-	return minio.New(u.Host, &minio.Options{Creds: credentials.NewStaticV4(c.AccessKey, c.SecretKey, c.SessionToken), Secure: u.Scheme == "https", Region: l.Region, BucketLookup: lookup, MaxRetries: 2, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 20 * time.Second}})
+	key := l.Endpoint + "|" + l.Region + "|" + l.CredentialRef + "|" + fmt.Sprint(l.PathStyle)
+	s.storageMu.Lock()
+	defer s.storageMu.Unlock()
+	if cached, ok := s.s3Clients[l.ID]; ok {
+		if cached.key == key {
+			return cached.client, nil
+		}
+		cached.transport.CloseIdleConnections()
+	}
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext, ResponseHeaderTimeout: 20 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 16, MaxIdleConnsPerHost: 8, TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true}
+	client, e := minio.New(u.Host, &minio.Options{Creds: credentials.NewStaticV4(c.AccessKey, c.SecretKey, c.SessionToken), Secure: u.Scheme == "https", Region: l.Region, BucketLookup: lookup, MaxRetries: 2, Transport: transport})
+	if e != nil {
+		transport.CloseIdleConnections()
+		return nil, e
+	}
+	if s.s3Clients == nil {
+		s.s3Clients = map[string]s3ClientEntry{}
+	}
+	s.s3Clients[l.ID] = s3ClientEntry{key: key, client: client, transport: transport}
+	return client, nil
 }
 func objectKey(l Library, key string) string { return strings.TrimSuffix(l.Prefix, "/") + "/" + key }
 func (s *Server) readObject(ctx context.Context, l Library, key string) (io.ReadCloser, error) {
@@ -316,6 +368,14 @@ func (s *Server) saveCopy(ctx context.Context, seg Segment, l Library, key, file
 	}
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
+	current, e := s.library(l.ID)
+	if e != nil {
+		return Location{}, e
+	}
+	if !current.Writable {
+		return Location{}, errors.New("目标库为只读")
+	}
+	l = current
 	loc := Location{ID: stable(l.ID + ":" + key), SegmentID: seg.ID, LibraryID: l.ID, Key: key, Size: n, SHA256: sha, State: "verified"}
 	var replaced int64
 	if oldSeg, old, e := s.store.location(loc.ID); e == nil {
@@ -442,7 +502,7 @@ func (s *Server) reindex(ctx context.Context, l Library) error {
 		var m manifest
 		e = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&m)
 		f.Close()
-		if e != nil || m.Version != 1 || !safeKey(m.Location.Key) || key != m.Location.Key+".meta.json" || validateID(m.Segment.ID) != nil || validateID(m.Segment.ChannelID) != nil || !m.Segment.End.After(m.Segment.Start) || m.Location.Size <= 0 || len(m.Location.SHA256) != 64 {
+		if e != nil || m.Version != 1 || !safeKey(m.Location.Key) || key != m.Location.Key+".meta.json" || validateID(m.Segment.ID) != nil || validateID(m.Segment.ChannelID) != nil || !m.Segment.End.After(m.Segment.Start) || m.Location.Size <= 0 || !validDigest(m.Location.SHA256) {
 			return fmt.Errorf("录像清单无效：%s", key)
 		}
 		// Destination identity comes from this installation, never from an untrusted manifest.

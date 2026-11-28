@@ -382,14 +382,18 @@ func (s *Server) libraryAPI(w http.ResponseWriter, r *http.Request, parts []stri
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
 		if e = s.checkLibrary(ctx, l); e != nil {
-			l.State = "unavailable"
-			_ = s.store.put("libraries", l.ID, l)
+			if _, changed := s.updateLibraryState(l, "unavailable"); changed != nil {
+				bad(w, 409, changed.Error())
+				return
+			}
 			s.raise("storage", l.ID, e.Error(), "critical")
 			bad(w, 409, e.Error())
 			return
 		}
-		l.State = "ready"
-		_ = s.store.put("libraries", l.ID, l)
+		if _, e = s.updateLibraryState(l, "ready"); e != nil {
+			bad(w, 409, e.Error())
+			return
+		}
 		s.resolve("storage", l.ID)
 		jsonResponse(w, map[string]string{"state": "ready"})
 		return
@@ -410,6 +414,23 @@ func (s *Server) libraryAPI(w http.ResponseWriter, r *http.Request, parts []stri
 			}
 			l.ID = old.ID
 			l.Identity = old.Identity
+			moved := old.Type != l.Type || old.Path != l.Path || old.Endpoint != l.Endpoint || old.Bucket != l.Bucket || old.Prefix != l.Prefix
+			if moved {
+				policies, _ := readAll[Policy](s.store, "policies")
+				for _, p := range policies {
+					if p.LibraryID == old.ID && p.Enabled {
+						bad(w, 409, "请先暂停录像，再更换空库地址")
+						return
+					}
+				}
+				jobs, _ := readAll[Job](s.store, "jobs")
+				for _, j := range jobs {
+					if (j.State == "queued" || j.State == "running") && (j.Target == old.ID || j.Source == old.ID) {
+						bad(w, 409, "库仍有未完成任务，请完成后再更换地址")
+						return
+					}
+				}
+			}
 			if s.libraryUsed(old.ID) > 0 && old.State != "needs_relink" && (old.Type != l.Type || old.Path != l.Path || old.Endpoint != l.Endpoint || old.Bucket != l.Bucket || old.Prefix != l.Prefix) {
 				bad(w, 409, "含录像的库不能直接更换地址，请新建库并备份录像")
 				return
@@ -464,6 +485,12 @@ func (s *Server) libraryAPI(w http.ResponseWriter, r *http.Request, parts []stri
 			bad(w, 500, "录像库删除失败")
 			return
 		}
+		s.storageMu.Lock()
+		if entry, ok := s.s3Clients[id]; ok {
+			entry.transport.CloseIdleConnections()
+			delete(s.s3Clients, id)
+		}
+		s.storageMu.Unlock()
 		jsonResponse(w, map[string]bool{"ok": true})
 		return
 	}
