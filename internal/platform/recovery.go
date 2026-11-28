@@ -353,7 +353,7 @@ func validateBundle(b recoveryBundle) error {
 		}
 	}
 	for _, c := range b.Channels {
-		if validateID(c.ID) != nil || len(c.Name) > 200 {
+		if validateID(c.ID) != nil || len([]rune(c.Name)) > 200 {
 			return errors.New("恢复包中的摄像头无效")
 		}
 		for _, source := range c.Sources {

@@ -244,6 +244,19 @@ func TestManagementDeviceRenameAndRemovalSurviveRebuild(t *testing.T) {
 
 func TestManagementDeviceOverridesRecovery(t *testing.T) {
 	s := testServer(t)
+	longName := strings.Repeat("名", 80)
+	body, _ := json.Marshal(map[string]string{"name": longName})
+	w := managementRequest(s, "PUT", "devices/cam", string(body))
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	named, err := bundleFromStore(s.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = validateBundle(named); err != nil {
+		t.Fatal("valid Unicode device name could not be backed up", err)
+	}
 	original := deviceOverride{ID: "cam", Name: "恢复名称", Removed: true}
 	_ = s.store.put("device_overrides", original.ID, original)
 	bundle, err := bundleFromStore(s.store)
