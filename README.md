@@ -15,6 +15,8 @@
 - 跨库备份、SHA-256 校验、未上传副本保留、清单重建索引。
 - 一致性配置/索引恢复包、恢复预览、暂停与只读保护、回滚。
 - 实际媒体健康检查、抽样解码、告警合并、静默和站内恢复通知。
+- 浅色 / 深色界面，本机多用户登录，管理员 / 成员 / 只读角色及通道权限。
+- 小米账号密码、图形验证码和二次验证授权，读取设备列表并导入通道。
 
 ## 本地启动
 
@@ -32,12 +34,12 @@ cp config/jianjia-nvr.example.yaml jianjia-nvr.yaml
 
 编辑配置中的 Xiaomi 账号引用、摄像头及存储目录。账号令牌和 S3 密钥通过本机配置或环境变量提供，不要写入 Git。
 
-打开 [本地管理界面](http://127.0.0.1:11984/platform/)，在“设置”中选择目标库并手动启用录像。首次启动默认暂停录像。
+打开 [本地管理界面](http://127.0.0.1:11984/platform/)，首次访问需在服务所在电脑创建本机管理员，不设默认密码。本机账号独立于小米账号。在“账号管理”中授权小米账号或读取原配置中的账号，再到“设置”中选择目标库并手动启用录像。首次启动默认暂停录像。
 
 ## 检查
 
 ~~~sh
-go test -race ./internal/platform ./internal/xiaomi ./pkg/xiaomi/... ./cmd/xiaomi-probe
+go test -race ./internal/platform ./internal/api/... ./internal/webrtc ./internal/xiaomi ./pkg/xiaomi/... ./cmd/xiaomi-probe
 go test -race ./internal/streams -run TestProducerDialObserver
 go vet ./internal/platform
 npm --prefix web/platform run build
@@ -50,6 +52,7 @@ GitHub Actions 对本项目范围执行回归、S3 集成、前端构建和跨�
 ## 文档
 
 - [运行与配置](docs/xiaomi-platform/implementation.md)
+- [登录、角色与小米授权](docs/xiaomi-platform/accounts.md)
 - [设计与范围](docs/xiaomi-platform/design.md)
 - [真实本地测试](docs/xiaomi-platform/local-testing.md)
 - [代码自审与修复验证](docs/xiaomi-platform/code-review.md)

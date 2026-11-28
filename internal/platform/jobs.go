@@ -21,7 +21,7 @@ func (s *Server) newJob(j Job) (Job, error) {
 	}
 	pending := 0
 	for _, old := range jobs {
-		if j.Kind == "replay" && old.Kind == "replay" && old.Source == j.Source && old.State == "completed" && time.Since(old.Updated) < 24*time.Hour {
+		if j.Kind == "replay" && old.Kind == "replay" && old.Source == j.Source && old.Owner == j.Owner && old.State == "completed" && time.Since(old.Updated) < 24*time.Hour {
 			if _, e := os.Stat(old.Artifact); e == nil {
 				return old, nil
 			}

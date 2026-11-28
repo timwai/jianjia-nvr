@@ -25,7 +25,13 @@ func Init() {
 	}
 	app.LoadConfig(&v)
 
+	cloudsMu.Lock()
 	tokens = v.Cfg
+	configuredAccountIDs = map[string]bool{}
+	for id := range tokens {
+		configuredAccountIDs[id] = true
+	}
+	cloudsMu.Unlock()
 
 	log = app.GetLogger("xiaomi")
 
@@ -42,7 +48,7 @@ func Init() {
 			}
 		}
 
-		log.Debug().Str("model",u.Query().Get("model")).Msg("xiaomi: dial")
+		log.Debug().Str("model", u.Query().Get("model")).Msg("xiaomi: dial")
 
 		return xiaomi.Dial(rawURL)
 	})
@@ -101,7 +107,7 @@ func getCameraURL(url *url.URL) (string, error) {
 
 	// The getMissURL request has a fallback to getP2PURL.
 	// But for known models we can save one request to the cloud.
-	if xiaomi.IsLegacy(model) && url.Query().Get("transport")!="relay" {
+	if xiaomi.IsLegacy(model) && url.Query().Get("transport") != "relay" {
 		return getLegacyURL(url)
 	}
 	return getMissURL(url)
@@ -163,7 +169,7 @@ func getMissURL(url *url.URL) (string, error) {
 
 	res, err := cloudUserRequest(url.User, "/v2/device/miss_get_vendor", params)
 	if err != nil {
-		if strings.Contains(err.Error(), "no available vendor support") && query.Get("transport")!="relay" {
+		if strings.Contains(err.Error(), "no available vendor support") && query.Get("transport") != "relay" {
 			return getLegacyURL(url)
 		}
 		return "", err
@@ -173,7 +179,7 @@ func getMissURL(url *url.URL) (string, error) {
 		Vendor struct {
 			ID     byte `json:"vendor"`
 			Params struct {
-				UID string `json:"p2p_id"`
+				UID  string `json:"p2p_id"`
 				Init string `json:"init_string"`
 			} `json:"vendor_params"`
 		} `json:"vendor"`
@@ -190,10 +196,12 @@ func getMissURL(url *url.URL) (string, error) {
 	query.Set("sign", v.Sign)
 	query.Set("vendor", getVendorName(v.Vendor.ID))
 
-	if query.Get("transport")=="relay" {
-		if v.Vendor.ID!=4 || v.Vendor.Params.UID=="" || v.Vendor.Params.Init=="" {return "",errors.New("xiaomi: CS2 relay provisioning unavailable")}
-		query.Set("uid",v.Vendor.Params.UID)
-		query.Set("init_string",v.Vendor.Params.Init)
+	if query.Get("transport") == "relay" {
+		if v.Vendor.ID != 4 || v.Vendor.Params.UID == "" || v.Vendor.Params.Init == "" {
+			return "", errors.New("xiaomi: CS2 relay provisioning unavailable")
+		}
+		query.Set("uid", v.Vendor.Params.UID)
+		query.Set("init_string", v.Vendor.Params.Init)
 	} else if v.Vendor.ID == 1 {
 		query.Set("uid", v.Vendor.Params.UID)
 	}
@@ -250,26 +258,32 @@ func apiDeviceList(w http.ResponseWriter, r *http.Request) {
 
 	err := func() error {
 		region := query.Get("region")
-		cloud,err:=getCloud(user)
-		if err!=nil {return err}
-		devices,err:=xiaomi.DiscoverDevices(cloud,GetBaseURL(region),"")
-		if err!=nil {return err}
+		cloud, err := getCloud(user)
+		if err != nil {
+			return err
+		}
+		devices, err := xiaomi.DiscoverDevices(cloud, GetBaseURL(region), "")
+		if err != nil {
+			return err
+		}
 		var items []*api.Source
-		for _,d:=range devices {
-			device:=Device{Did:d.DID,Name:d.Name,Model:d.Model,MAC:d.MAC,IP:d.IP}
-			if !device.HasCamera() {continue}
-			q:=url.Values{"did":{d.DID},"model":{d.Model}}
-			if d.IP!="" {
-				u:=url.URL{Scheme:"xiaomi",User:url.UserPassword(user,region),Host:d.IP,RawQuery:q.Encode()}
-				items=append(items,&api.Source{Name:d.Name,Info:"LAN · "+d.Model,URL:u.String()})
+		for _, d := range devices {
+			device := Device{Did: d.DID, Name: d.Name, Model: d.Model, MAC: d.MAC, IP: d.IP}
+			if !device.HasCamera() {
+				continue
 			}
-			q.Set("transport","relay")
-			u:=url.URL{Scheme:"xiaomi",User:url.UserPassword(user,region),Host:"relay",RawQuery:q.Encode()}
-			items=append(items,&api.Source{Name:d.Name+" (公网中继)",Info:"CS2 Relay · "+d.Model,URL:u.String()})
-			if d.Model=="isa.camera.cw501d" {
-				q.Set("channel","1")
-				u.RawQuery=q.Encode()
-				items=append(items,&api.Source{Name:d.Name+" (公网中继 · 镜头 2)",Info:"CS2 Relay · "+d.Model,URL:u.String()})
+			q := url.Values{"did": {d.DID}, "model": {d.Model}}
+			if d.IP != "" {
+				u := url.URL{Scheme: "xiaomi", User: url.UserPassword(user, region), Host: d.IP, RawQuery: q.Encode()}
+				items = append(items, &api.Source{Name: d.Name, Info: "LAN · " + d.Model, URL: u.String()})
+			}
+			q.Set("transport", "relay")
+			u := url.URL{Scheme: "xiaomi", User: url.UserPassword(user, region), Host: "relay", RawQuery: q.Encode()}
+			items = append(items, &api.Source{Name: d.Name + " (公网中继)", Info: "CS2 Relay · " + d.Model, URL: u.String()})
+			if d.Model == "isa.camera.cw501d" {
+				q.Set("channel", "1")
+				u.RawQuery = q.Encode()
+				items = append(items, &api.Source{Name: d.Name + " (公网中继 · 镜头 2)", Info: "CS2 Relay · " + d.Model, URL: u.String()})
 			}
 		}
 

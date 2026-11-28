@@ -20,6 +20,9 @@ import (
 
 func Init() {
 	var cfg struct {
+		Platform struct {
+			Enabled bool `yaml:"enabled"`
+		} `yaml:"platform"`
 		Mod struct {
 			Listen     string `yaml:"listen"`
 			Username   string `yaml:"username"`
@@ -65,13 +68,14 @@ func Init() {
 		Handler = middlewareCORS(Handler) // 3rd
 	}
 
-	if cfg.Mod.Username != "" {
+	if cfg.Mod.Username != "" && !cfg.Platform.Enabled {
 		Handler = middlewareAuth(cfg.Mod.Username, cfg.Mod.Password, cfg.Mod.LocalAuth, Handler) // 2nd
 	}
 
 	if log.Trace().Enabled() {
 		Handler = middlewareLog(Handler) // 1st
 	}
+	Handler = guarded(Handler, cfg.Platform.Enabled)
 
 	if cfg.Mod.Listen != "" {
 		_, port, _ := net.SplitHostPort(cfg.Mod.Listen)

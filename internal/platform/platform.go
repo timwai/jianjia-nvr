@@ -70,6 +70,7 @@ type Server struct {
 	managedSources    map[string][]string
 	storageMu         sync.Mutex
 	s3Clients         map[string]s3ClientEntry
+	accounts          *accountStore
 }
 
 func Init() {
@@ -84,6 +85,19 @@ func Init() {
 	logger := app.GetLogger("platform")
 	if err != nil {
 		logger.Error().Err(err).Msg("platform initialization failed")
+		api.AddGuard(func(w http.ResponseWriter, r *http.Request) bool {
+			bad(w, 503, "平台初始化失败，请检查本机日志")
+			return false
+		})
+		return
+	}
+	if err = s.initAccounts(); err != nil {
+		_ = s.Close()
+		logger.Error().Err(err).Msg("account initialization failed")
+		api.AddGuard(func(w http.ResponseWriter, r *http.Request) bool {
+			bad(w, 503, "账号数据库初始化失败")
+			return false
+		})
 		return
 	}
 	api.HandleFunc("api/platform/", s.serve)
@@ -104,6 +118,7 @@ func Init() {
 	s.unobserve = streams.OnProducerDial(s.observeConnection)
 	s.wg.Add(1)
 	go s.loop()
+	api.AddGuard(s.accountGuard)
 	logger.Info().Msg("见家已启用 /platform/")
 }
 func NewServer(cfg Config, channels []Channel) (*Server, error) {
@@ -225,6 +240,15 @@ func (s *Server) Close() error {
 		entry.transport.CloseIdleConnections()
 	}
 	s.storageMu.Unlock()
+	if s.accounts != nil {
+		s.accounts.mu.Lock()
+		for id, flow := range s.accounts.flows {
+			flow.Cancel()
+			delete(s.accounts.flows, id)
+		}
+		s.accounts.mu.Unlock()
+		_ = s.accounts.db.Close()
+	}
 	return s.store.db.Close()
 }
 func discoverChannels() []Channel {
@@ -340,11 +364,25 @@ func body(r *http.Request, v any) error {
 	return nil
 }
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	if s.accounts != nil {
+		if !s.authenticate(w, r) {
+			return
+		}
+		if s.accountAPI(w, r) {
+			return
+		}
+		if s.xiaomiAPI(w, r) {
+			return
+		}
+		if !s.authorizePlatform(w, r) {
+			return
+		}
+	}
 	if !strings.HasSuffix(r.URL.Path, "/recovery/apply") {
 		s.controlMu.RLock()
 		defer s.controlMu.RUnlock()
 	}
-	// Existing go2rtc authentication applies. Reject cross-site mutations even on loopback.
+	// The identity gate runs before routing. Reject cross-site mutations on loopback too.
 	if r.Method != "GET" && r.Method != "HEAD" {
 		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			bad(w, 403, "拒绝跨站请求")

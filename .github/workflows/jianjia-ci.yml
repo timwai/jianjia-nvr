@@ -63,9 +63,9 @@ jobs:
         env:
           JIANJIA_TEST_S3: http://127.0.0.1:19333
         run: |
-          go test -race -count=1 ./internal/platform ./internal/xiaomi ./pkg/xiaomi/... ./cmd/xiaomi-probe
+          go test -race -count=1 ./internal/platform ./internal/api/... ./internal/webrtc ./internal/xiaomi ./pkg/xiaomi/... ./cmd/xiaomi-probe
           go test -race ./internal/streams -run TestProducerDialObserver
-          go vet ./internal/platform ./internal/xiaomi ./cmd/xiaomi-probe
+          go vet ./internal/platform ./internal/api/... ./internal/webrtc ./internal/xiaomi ./pkg/xiaomi/... ./cmd/xiaomi-probe
       - name: Build portable binaries
         env:
           CGO_ENABLED: '0'
