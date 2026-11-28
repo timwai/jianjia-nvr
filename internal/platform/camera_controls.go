@@ -105,6 +105,15 @@ func (s *Server) cameraControlAPI(w http.ResponseWriter, r *http.Request, id, re
 		bad(w, 400, "常看位置编号无效")
 		return
 	}
+	s.cameraLifecycleMu.Lock()
+	if s.cameraClosed || s.ctx.Err() != nil {
+		s.cameraLifecycleMu.Unlock()
+		bad(w, 503, "服务正在关闭，请稍后重试")
+		return
+	}
+	s.cameraWG.Add(1)
+	s.cameraLifecycleMu.Unlock()
+	defer s.cameraWG.Done()
 	value, _ := s.cameraControls.LoadOrStore(c.DeviceID, &cameraControlState{gate: make(chan struct{}, 1)})
 	state := value.(*cameraControlState)
 	controller := s.cameraBackend.Controller(c)

@@ -74,6 +74,9 @@ type Server struct {
 	accounts          *accountStore
 	cameraControls    sync.Map
 	cameraBackend     cameraControlBackend
+	cameraLifecycleMu sync.Mutex
+	cameraClosed      bool
+	cameraWG          sync.WaitGroup
 }
 
 func Init() {
@@ -230,6 +233,10 @@ func NewServer(cfg Config, channels []Channel) (*Server, error) {
 }
 func (s *Server) Close() error {
 	s.cancel()
+	s.cameraLifecycleMu.Lock()
+	s.cameraClosed = true
+	s.cameraLifecycleMu.Unlock()
+	s.cameraWG.Wait()
 	if s.unobserve != nil {
 		s.unobserve()
 	}

@@ -224,6 +224,33 @@ func TestCameraStopPreemptsActiveMoveAndRejectsOverlap(t *testing.T) {
 		t.Fatal("stop did not remain the final command")
 	}
 }
+
+func TestCameraShutdownWaitsForStop(t *testing.T) {
+	s, b, admin := setupCameraControl(t)
+	b.motor.block = make(chan struct{})
+	b.motor.entered = make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		identityRequest(t, s, admin, "POST", "channels/cam-1/controls", map[string]any{"operation": "left", "duration_ms": 1000})
+	}()
+	select {
+	case <-b.motor.entered:
+	case <-time.After(time.Second):
+		t.Fatal("movement did not start")
+	}
+	if e := s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if b.motor.last() != 0 {
+		t.Fatal("shutdown returned before sending stop")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("movement handler did not finish")
+	}
+}
 func TestCameraPresetsAndErrorsAreSanitized(t *testing.T) {
 	s, b, admin := setupCameraControl(t)
 	w, _ := identityRequest(t, s, admin, "GET", "channels/cam-1/presets", nil)
