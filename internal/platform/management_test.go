@@ -258,7 +258,11 @@ func TestManagementDeviceOverridesRecovery(t *testing.T) {
 		t.Fatal("valid Unicode device name could not be backed up", err)
 	}
 	original := deviceOverride{ID: "cam", Name: "恢复名称", Removed: true}
+	previousRevision := s.configRevision()
 	_ = s.store.put("device_overrides", original.ID, original)
+	if s.configRevision() == previousRevision {
+		t.Fatal("device settings changes were not included in recovery preview revision")
+	}
 	bundle, err := bundleFromStore(s.store)
 	if err != nil {
 		t.Fatal(err)

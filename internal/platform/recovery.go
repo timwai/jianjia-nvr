@@ -336,7 +336,7 @@ func (s *Server) stageRecovery(reader io.Reader) (recoveryPreview, error) {
 	return preview, nil
 }
 func validateBundle(b recoveryBundle) error {
-	if b.Version != 1 || len(b.Libraries) > 100 || len(b.Channels) > 10000 || len(b.Segments) > 1000000 {
+	if b.Version != 1 || len(b.Libraries) > 100 || len(b.Channels) > 10000 || len(b.DeviceOverrides) > 10000 || len(b.Segments) > 1000000 {
 		return errors.New("恢复清单规模或版本无效")
 	}
 	libs := map[string]bool{}
@@ -614,6 +614,7 @@ func (s *Server) configRevision() string {
 	}
 	policies, _ := readAll[Policy](s.store, "policies")
 	channels, _ := readAll[Channel](s.store, "channels")
+	devices, _ := readAll[deviceOverride](s.store, "device_overrides")
 	backups, _ := readAll[BackupPolicy](s.store, "backup_policies")
 	for i := range backups {
 		backups[i].LastRun = time.Time{}
@@ -624,7 +625,8 @@ func (s *Server) configRevision() string {
 		Backups   []BackupPolicy
 		Settings  Settings
 		Channels  []Channel
-	}{libs, policies, backups, s.settings(), channels})
+		Devices   []deviceOverride
+	}{libs, policies, backups, s.settings(), channels, devices})
 	return stable(string(b))
 }
 func sourceURL(v SourceConfig) string {
