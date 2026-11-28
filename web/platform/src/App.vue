@@ -1069,7 +1069,6 @@ onBeforeUnmount(() => {
               <CameraControls
                 v-if="
                   isAdmin &&
-                  c.model === 'chuangmi.camera.81ac1' &&
                   watching.includes(c.id)
                 "
                 :channel="c.id"

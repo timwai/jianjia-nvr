@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/AlexxIT/go2rtc/internal/streams"
+	"github.com/AlexxIT/go2rtc/pkg/xiaomi/miss"
 )
 
 type PanTiltController interface {
@@ -37,12 +38,12 @@ type CameraPreset struct {
 	Name string `json:"name"`
 }
 
-func cameraProperty(ctx context.Context, account, region, did, path string, property int, value *int) (json.RawMessage, error) {
+func cameraProperty(ctx context.Context, account, region, did, path string, service, property int, value *int) (json.RawMessage, error) {
 	c, err := getCloud(account)
 	if err != nil {
 		return nil, errors.New("小米授权不可用，请重新验证账号")
 	}
-	param := map[string]any{"did": did, "siid": 10, "piid": property}
+	param := map[string]any{"did": did, "siid": service, "piid": property}
 	if value != nil {
 		param["value"] = *value
 	}
@@ -51,10 +52,10 @@ func cameraProperty(ctx context.Context, account, region, did, path string, prop
 	if err != nil {
 		return nil, errors.New("小米设备控制接口暂时不可用")
 	}
-	return decodeCameraProperty(data, did, property)
+	return decodeCameraProperty(data, did, service, property)
 }
 
-func decodeCameraProperty(data []byte, did string, property int) (json.RawMessage, error) {
+func decodeCameraProperty(data []byte, did string, service, property int) (json.RawMessage, error) {
 	type result struct {
 		DID   string          `json:"did"`
 		SIID  int             `json:"siid"`
@@ -78,29 +79,33 @@ func decodeCameraProperty(data []byte, did string, property int) (json.RawMessag
 		results = envelope.Result
 	}
 	for _, row := range results {
-		if row.DID == did && row.SIID == 10 && row.PIID == property && row.Code != nil && *row.Code == 0 {
+		if row.DID == did && row.SIID == service && row.PIID == property && row.Code != nil && *row.Code == 0 {
 			return row.Value, nil
 		}
 	}
 	return nil, errors.New("设备未接受控制请求，请检查在线状态和账号权限")
 }
 
-func C700Presets(ctx context.Context, account, region, did string) ([]CameraPreset, error) {
-	value, err := cameraProperty(ctx, account, region, did, "/miotspec/prop/get", 1, nil)
+func CameraPresets(ctx context.Context, model, account, region, did string) ([]CameraPreset, error) {
+	service := miss.ControlsForModel(model).PresetService
+	if service == 0 {
+		return nil, errors.New("此型号未提供常看位置接口")
+	}
+	value, err := cameraProperty(ctx, account, region, did, "/miotspec/prop/get", service, 1, nil)
 	if err != nil {
 		return nil, err
 	}
 	return parseCameraPresets(value)
 }
 
-func C700RecallPreset(ctx context.Context, account, region, did string, id int) error {
-	presets, err := C700Presets(ctx, account, region, did)
+func CameraRecallPreset(ctx context.Context, model, account, region, did string, id int) error {
+	presets, err := CameraPresets(ctx, model, account, region, did)
 	if err != nil {
 		return err
 	}
 	for _, p := range presets {
 		if p.ID == id {
-			_, err = cameraProperty(ctx, account, region, did, "/miotspec/prop/set", 2, &id)
+			_, err = cameraProperty(ctx, account, region, did, "/miotspec/prop/set", miss.ControlsForModel(model).PresetService, 2, &id)
 			return err
 		}
 	}

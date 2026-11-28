@@ -72,3 +72,72 @@ func TestControlACKWaitCanBeCanceled(t *testing.T) {
 		t.Fatal("canceled ACK retained")
 	}
 }
+
+// Exercise the relay worker and its real UDP ACK routing, including cancellation.
+func TestRelayControlACKAndCancellation(t *testing.T) {
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		socket.Close()
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	c := &RelayConn{socket: socket, peer: peer.LocalAddr().(*net.UDPAddr).AddrPort(), done: make(chan struct{}), acks: make(chan uint16, 64), cmds: make(chan []byte, 32), packets: make(chan []byte, 128)}
+	go c.worker()
+	defer func() { c.Close(); <-c.done }()
+	buffer := make([]byte, 2048)
+	_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	done := make(chan error, 1)
+	go func() { done <- c.WriteCommandContext(context.Background(), 0x1001, []byte("motor")) }()
+	_, addr, err := peer.ReadFromUDPAddrPort(buffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = peer.WriteToUDPAddrPort(commandACK(2, 0), addr)
+	_, _ = peer.WriteToUDPAddrPort(commandACK(0, 99), addr)
+	select {
+	case err := <-done:
+		t.Fatal("unrelated relay ACK accepted", err)
+	case <-time.After(10 * time.Millisecond):
+	}
+	_, _ = peer.WriteToUDPAddrPort(commandACK(0, 0), addr)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("matching relay ACK ignored")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { done <- c.WriteCommandContext(ctx, 0x1001, []byte("motor")) }()
+	if _, _, err = peer.ReadFromUDPAddrPort(buffer); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("relay cancellation kept waiting")
+	}
+	// Stop must still be able to use the connection after canceling a movement.
+	go func() { done <- c.WriteCommandContext(context.Background(), 0x1001, []byte("stop")) }()
+	if _, _, err = peer.ReadFromUDPAddrPort(buffer); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = peer.WriteToUDPAddrPort(commandACK(0, 2), addr)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stop blocked after cancellation")
+	}
+}

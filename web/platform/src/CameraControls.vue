@@ -4,6 +4,8 @@ import { request } from "./api";
 const props = defineProps<{ channel: string }>();
 const ready = ref(false),
   supported = ref(false),
+  supportsPresets = ref(false),
+  sharedPanTilt = ref(false),
   busy = ref(false),
   loadingPresets = ref(false);
 const message = ref(""),
@@ -21,6 +23,8 @@ async function refresh() {
     if (disposed) return;
     ready.value = state.ready;
     supported.value = state.supported;
+    supportsPresets.value = state.presets;
+    sharedPanTilt.value = state.shared_pan_tilt;
   } catch (e) {
     if (!disposed) {
       ready.value = false;
@@ -81,12 +85,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="camera-controls" aria-label="C700 云台控制">
+  <section v-if="supported" class="camera-controls" aria-label="摄像头云台控制">
     <div class="control-title">
       <strong>云台控制</strong
-      ><span>{{ ready ? "局域网连接就绪" : "等待局域网画面连接" }}</span>
+      ><span>{{ ready ? "控制连接就绪" : "请先打开实时画面" }}</span>
     </div>
     <p class="muted">轻点方向键小幅转动，每次移动结束会发送停止命令。</p>
+    <p v-if="sharedPanTilt" class="muted">两个画面共用一个云台控制；方向键仅转动云台镜头，固定镜头不移动。</p>
     <div class="control-pad" aria-label="云台方向">
       <button
         class="control-up"
@@ -129,7 +134,7 @@ onBeforeUnmount(() => {
         ↓
       </button>
     </div>
-    <div class="preset-controls">
+    <div v-if="supportsPresets" class="preset-controls">
       <button :disabled="loadingPresets" @click="loadPresets()">
         {{
           loadingPresets
@@ -158,6 +163,7 @@ onBeforeUnmount(() => {
         >尚无常看位置，可先在米家中添加。</span
       >
     </div>
+    <p v-else class="muted">此型号未提供常看位置接口，可使用方向键调整画面。</p>
     <p v-if="error" class="message error" role="alert">{{ error }}</p>
     <p v-else-if="message" class="muted" role="status">{{ message }}</p>
   </section>
