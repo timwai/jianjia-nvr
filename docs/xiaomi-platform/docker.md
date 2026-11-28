@@ -1,6 +1,6 @@
 # 见家 NVR Docker 镜像
 
-镜像为 `ghcr.io/timwai/jianjia-nvr:latest`，支持 `linux/amd64` 和 `linux/arm64`。`main` 指向同一稳定构建，`sha-<12位提交>` 固定到对应提交。仓库与镜像保持私有；拉取前使用具备 `read:packages` 权限的 GitHub 凭据通过 `docker login ghcr.io` 登录。
+镜像为 `ghcr.io/timwai/jianjia-nvr:latest`，支持 `linux/amd64` 和 `linux/arm64`。`main` 指向同一稳定构建，`sha-<12位提交>` 固定到对应提交。发布流程保留仓库和包的现有可见性：公开镜像可匿名拉取；私有镜像需使用具备 `read:packages` 权限的 GitHub 凭据通过 `docker login ghcr.io` 登录。
 
 ## 启动
 

@@ -1,0 +1,21 @@
+version: "3.8"
+services:
+  jianjia-nvr:
+    image: ${JIANJIA_IMAGE:-ghcr.io/timwai/jianjia-nvr:latest}
+    container_name: jianjia-nvr
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - ./config:/config
+      - ./data:/data
+      - ./recordings:/recordings
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

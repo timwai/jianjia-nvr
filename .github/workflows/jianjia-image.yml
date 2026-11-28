@@ -29,16 +29,18 @@ jobs:
           echo "name=$image" >> "$GITHUB_OUTPUT"
           echo "candidate=$image:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "revision=$image:sha-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
-      - name: Protect private package namespace
+      - name: Check package namespace and existing visibility
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           kind=$(gh api "repos/$GITHUB_REPOSITORY" --jq .owner.type)
+          repository_visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
           case "$kind" in User) owner_api=users ;; Organization) owner_api=orgs ;; *) exit 1 ;; esac
           endpoint="$owner_api/$GITHUB_REPOSITORY_OWNER/packages/container/${GITHUB_REPOSITORY#*/}"
           echo "JIANJIA_PACKAGE_API=$endpoint" >> "$GITHUB_ENV"
           if metadata=$(gh api "$endpoint" 2>&1); then
-            printf '%s' "$metadata" | jq -e '.visibility == "private" and .repository.full_name == env.GITHUB_REPOSITORY' >/dev/null
+            printf '%s' "$metadata" | jq -e --arg visibility "$repository_visibility" \
+              '.repository.full_name == env.GITHUB_REPOSITORY and (.visibility == "private" or $visibility == "public")' >/dev/null
           else
             case "$metadata" in
               *'HTTP 404'*) ;; # A new package is private by default.
@@ -101,7 +103,12 @@ jobs:
         run: |
           current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           test "$current" = "$GITHUB_SHA" || { echo 'main changed during the build; stable tags were not updated.'; exit 1; }
-          gh api "$JIANJIA_PACKAGE_API" --jq .visibility | grep -qx private
+          repository_visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          package_visibility=$(gh api "$JIANJIA_PACKAGE_API" --jq .visibility)
+          if [ "$repository_visibility" != public ] && [ "$package_visibility" != private ]; then
+            echo 'A private repository cannot publish to a public package.'
+            exit 1
+          fi
           docker buildx imagetools create \
             --tag "$IMAGE:latest" --tag "$IMAGE:main" --tag "$REVISION" "$IMAGE@$DIGEST"
           docker buildx imagetools inspect "$IMAGE:latest"
@@ -110,5 +117,6 @@ jobs:
             echo "- 镜像：\`$IMAGE:latest\`"
             echo "- 提交标签：\`$REVISION\`"
             echo "- 摘要：\`$DIGEST\`"
+            echo "- 包可见性：$package_visibility（沿用现有设置）"
             echo '- 平台：linux/amd64、linux/arm64；均完成容器启动与管理员初始化检查。'
           } >> "$GITHUB_STEP_SUMMARY"
