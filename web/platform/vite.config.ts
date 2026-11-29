@@ -1,17 +1,22 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { readFileSync } from "node:fs";
+import { pwaBuild } from "./pwa-build.mjs";
 
 export default defineConfig({
   base: "./",
   plugins: [
+    pwaBuild(),
     {
       name: "hls-license",
       generateBundle() {
         this.emitFile({
           type: "asset",
           fileName: "licenses/hls.js.txt",
-          source: readFileSync(new URL("./node_modules/hls.js/LICENSE", import.meta.url), "utf8"),
+          source: readFileSync(
+            new URL("./node_modules/hls.js/LICENSE", import.meta.url),
+            "utf8",
+          ),
         });
       },
     },

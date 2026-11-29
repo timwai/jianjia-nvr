@@ -4,11 +4,13 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -377,5 +379,92 @@ func TestS3RoundTripAndReindex(t *testing.T) {
 	}
 	if _, _, e = s.store.location(copied.ID); e == nil {
 		t.Fatal("deleted S3 manifest resurrected copy")
+	}
+}
+
+func TestPlatformPWAAssets(t *testing.T) {
+	handler := platformUIHandler()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/platform/manifest.webmanifest", nil)
+	handler.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("manifest status = %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/manifest+json") {
+		t.Fatalf("manifest content-type = %q", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("manifest cache-control = %q", cc)
+	}
+	var manifest struct {
+		Display string `json:"display"`
+		Icons   []struct {
+			Src string `json:"src"`
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &manifest); err != nil {
+		t.Fatalf("invalid manifest json: %v", err)
+	}
+	if manifest.Display != "standalone" {
+		t.Fatalf("manifest display = %q", manifest.Display)
+	}
+	if len(manifest.Icons) < 2 {
+		t.Fatalf("expected manifest icons, got %d", len(manifest.Icons))
+	}
+	for _, icon := range manifest.Icons {
+		iconPath := "/platform/" + strings.TrimPrefix(icon.Src, "./")
+		ir := httptest.NewRecorder()
+		handler.ServeHTTP(ir, httptest.NewRequest("GET", iconPath, nil))
+		if ir.Code != 200 || ir.Body.Len() == 0 {
+			t.Fatalf("icon %s unavailable: status=%d bytes=%d", iconPath, ir.Code, ir.Body.Len())
+		}
+	}
+
+	swRec := httptest.NewRecorder()
+	handler.ServeHTTP(swRec, httptest.NewRequest("GET", "/platform/sw.js", nil))
+	if swRec.Code != 200 {
+		t.Fatalf("sw.js status = %d", swRec.Code)
+	}
+	if cc := swRec.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("sw.js cache-control = %q", cc)
+	}
+	if !strings.Contains(swRec.Body.String(), `path.includes("/api/")`) {
+		t.Fatal("sw.js must bypass /api/ requests")
+	}
+	files := regexp.MustCompile(`const FILES = (\[[^\n]+\]);`).FindStringSubmatch(swRec.Body.String())
+	var precache []string
+	if len(files) != 2 || json.Unmarshal([]byte(files[1]), &precache) != nil {
+		t.Fatal("sw.js must contain the built precache manifest")
+	}
+	var hasEntry, hasCSS bool
+	for _, name := range precache {
+		hasEntry = hasEntry || strings.HasPrefix(name, "assets/index-") && strings.HasSuffix(name, ".js")
+		hasCSS = hasCSS || strings.HasSuffix(name, ".css")
+		// FileServer redirects /index.html; the worker caches the canonical root.
+		if name == "index.html" {
+			name = ""
+		}
+		for _, prefix := range []string{"/platform/", "/nvr/platform/"} {
+			asset := httptest.NewRecorder()
+			handler.ServeHTTP(asset, httptest.NewRequest("GET", prefix+name, nil))
+			if asset.Code != 200 || asset.Body.Len() == 0 {
+				t.Fatalf("precache asset %s unavailable: status=%d", prefix+name, asset.Code)
+			}
+		}
+	}
+	if !hasEntry || !hasCSS {
+		t.Fatal("precache must include entry script and stylesheet")
+	}
+
+	s := testServer(t)
+	if err := s.initAccounts(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/platform/manifest.webmanifest", "/platform/sw.js", "/platform/icons/icon-192.png"} {
+		gr := httptest.NewRecorder()
+		if !s.accountGuard(gr, httptest.NewRequest("GET", p, nil)) {
+			t.Fatalf("accountGuard blocked PWA asset %s: %d", p, gr.Code)
+		}
 	}
 }

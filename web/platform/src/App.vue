@@ -18,9 +18,28 @@ import TaskHistory from "./TaskHistory.vue";
 import CacheManager from "./CacheManager.vue";
 import LibraryFiles from "./LibraryFiles.vue";
 import { API, request, type LocalUser } from "./api";
+import {
+  canInstall,
+  dismissInstallBanner,
+  installApp,
+  installDismissed,
+  isIosSafari,
+  isOnline,
+  isStandalone,
+  supportsOfflineShell,
+  themeState,
+  toggleTheme,
+} from "./pwa";
 const props = defineProps<{ user: LocalUser }>();
 defineEmits<{ logout: [] }>();
 const isAdmin = computed(() => props.user.role === "admin");
+const roleLabel = computed(() =>
+  props.user.role === "admin"
+    ? "管理员"
+    : props.user.role === "member"
+      ? "成员"
+      : "只读",
+);
 
 type Item = Record<string, any>;
 const allTabs = [
@@ -42,11 +61,27 @@ const tabs = computed(() =>
           (props.user.role === "member" && t[0] === "recordings"),
       ),
 );
+const validPages = computed(() =>
+  isAdmin.value
+    ? tabs.value.map((t) => t[0])
+    : [...tabs.value.map((t) => t[0]), "me"],
+);
 function routeFromHash() {
   const name = location.hash.slice(1);
-  return tabs.value.some((t) => t[0] === name) ? name : tabs.value[0][0];
+  return validPages.value.includes(name) ? name : tabs.value[0][0];
 }
 const page = ref(routeFromHash());
+const lastStoragePage = ref("libraries");
+const lastMePage = ref("settings");
+watch(
+  page,
+  (val) => {
+    if (["libraries", "backups", "tasks"].includes(val))
+      lastStoragePage.value = val;
+    if (["settings", "accounts"].includes(val)) lastMePage.value = val;
+  },
+  { immediate: true },
+);
 function syncRoute() {
   page.value = routeFromHash();
   if (location.hash.slice(1) !== page.value)
@@ -61,7 +96,22 @@ const titles: Item = {
   tasks: ["任务记录", "分类查看任务进展，停止任务或清理历史记录。"],
   settings: ["系统设置", "配置摄像头录像、告警静默与索引恢复。"],
   accounts: ["账号与访问", "管理小米接入授权和本机用户权限。"],
+  me: ["我的", "查看本机账户、界面主题与应用安装状态。"],
 };
+const isStorageGroup = computed(
+  () => isAdmin.value && ["libraries", "backups", "tasks"].includes(page.value),
+);
+const isMeGroup = computed(
+  () =>
+    (isAdmin.value && ["settings", "accounts"].includes(page.value)) ||
+    page.value === "me",
+);
+const currentTabLabel = computed(
+  () =>
+    tabs.value.find((t) => t[0] === page.value)?.[1] ||
+    titles[page.value]?.[0] ||
+    "见家",
+);
 const data = ref<Item>({
   channels: [],
   libraries: [],
@@ -129,7 +179,9 @@ let refreshing = false,
   disposed = false;
 const api = request;
 const serverHost = location.host;
-const liveLayout = ref("grid2");
+const liveLayout = ref(
+  typeof window !== "undefined" && window.innerWidth <= 800 ? "grid1" : "grid2",
+);
 async function act(key: string, fn: () => Promise<void>) {
   if (busy.value) return;
   busy.value = key;
@@ -145,12 +197,108 @@ async function act(key: string, fn: () => Promise<void>) {
   }
 }
 function go(value: string) {
-  if (!tabs.value.some((t) => t[0] === value)) return;
+  if (!validPages.value.includes(value)) return;
   page.value = value;
   location.hash = value;
   window.scrollTo({ top: 0 });
   error.value = "";
   notice.value = "";
+}
+const runningJobCount = computed(
+  () =>
+    data.value.jobs.filter((j: Item) => ["running", "queued"].includes(j.state))
+      .length,
+);
+const mobileTabs = computed(() => {
+  if (isAdmin.value) {
+    return [
+      {
+        id: "overview",
+        label: "总览",
+        icon: "overview",
+        target: "overview",
+        active: page.value === "overview",
+        badge: 0,
+        tone: "neutral",
+      },
+      {
+        id: "live",
+        label: "实时",
+        icon: "live",
+        target: "live",
+        active: page.value === "live",
+        badge: data.value.channels.length,
+        tone: "neutral",
+      },
+      {
+        id: "recordings",
+        label: "回放",
+        icon: "recordings",
+        target: "recordings",
+        active: page.value === "recordings",
+        badge: 0,
+        tone: "neutral",
+      },
+      {
+        id: "storage",
+        label: "存储",
+        icon: "libraries",
+        target: lastStoragePage.value,
+        active: isStorageGroup.value,
+        badge: runningJobCount.value,
+        tone: "amber",
+      },
+      {
+        id: "me",
+        label: "我的",
+        icon: "user",
+        target: lastMePage.value,
+        active: isMeGroup.value,
+        badge: 0,
+        tone: "neutral",
+      },
+    ];
+  }
+  const items = [
+    {
+      id: "live",
+      label: "实时",
+      icon: "live",
+      target: "live",
+      active: page.value === "live",
+      badge: data.value.channels.length,
+      tone: "neutral",
+    },
+  ];
+  if (props.user.role === "member") {
+    items.push({
+      id: "recordings",
+      label: "回放",
+      icon: "recordings",
+      target: "recordings",
+      active: page.value === "recordings",
+      badge: 0,
+      tone: "neutral",
+    });
+  }
+  items.push({
+    id: "me",
+    label: "我的",
+    icon: "user",
+    target: "me",
+    active: page.value === "me",
+    badge: 0,
+    tone: "neutral",
+  });
+  return items;
+});
+async function triggerInstall() {
+  try {
+    const accepted = await installApp();
+    if (accepted) notice.value = "正在将见家 NVR 安装到主屏幕";
+  } catch {
+    error.value = "安装未能完成，请通过浏览器菜单重试。";
+  }
 }
 const channelName = (id: string) =>
   data.value.channels.find((c: Item) => c.id === id)?.name || id;
@@ -831,25 +979,65 @@ onBeforeUnmount(() => {
           <Icon :name="t[2]" class="nav-icon" />{{ t[1]
           }}<span v-if="t[0] === 'live'" class="nav-count">{{
             data.channels.length
-          }}</span>
+          }}</span
+          ><span
+            v-else-if="t[0] === 'tasks' && runningJobCount"
+            class="nav-count nav-count-amber"
+            >{{ runningJobCount }}</span
+          >
         </button>
       </nav>
       <div class="sidebar-foot">
-        <span :class="['connection-dot', { offline: !connected }]"></span
-        >{{ connected ? "本地引擎运行中" : "正在连接本地服务"
+        <span
+          :class="['connection-dot', { offline: !connected || !isOnline }]"
+        ></span
+        >{{
+          !isOnline
+            ? "当前处于离线状态"
+            : connected
+              ? "本地引擎运行中"
+              : "正在连接本地服务"
         }}<small>录像留在你选择的地方</small>
       </div>
     </aside>
     <main>
       <header class="topbar">
-        <div>
+        <div class="topbar-desktop-crumb">
           <span class="space-label">我的摄像头</span
           ><span class="top-divider">/</span
-          >{{ tabs.find((t) => t[0] === page)?.[1] }}
+          ><strong>{{ currentTabLabel }}</strong>
+        </div>
+        <div class="topbar-mobile-brand">
+          <span class="brand-symbol mobile-brand-mark">见</span>
+          <div class="mobile-brand-meta">
+            <div class="mobile-brand-title">
+              <span>{{ titles[page]?.[0] || currentTabLabel }}</span>
+              <span
+                :class="[
+                  'connection-dot',
+                  { offline: !connected || !isOnline },
+                ]"
+              ></span>
+            </div>
+            <small>{{
+              !isOnline
+                ? "浏览器网络不可用"
+                : connected
+                  ? "本地引擎运行中 · 自动匹配连接"
+                  : "正在连接本地服务"
+            }}</small>
+          </div>
         </div>
         <div class="top-actions">
-          <span class="local-pill">{{ serverHost }} · 本地访问</span
-          ><ThemeButton /><button
+          <span class="local-pill">{{ serverHost }} · 本地访问</span>
+          <button
+            v-if="canInstall && !isStandalone"
+            class="desktop-install-btn"
+            @click="triggerInstall()"
+          >
+            <Icon name="install" />安装应用
+          </button>
+          <ThemeButton class="desktop-only-control" /><button
             v-if="isAdmin"
             class="icon-button"
             @click="alertOpen = true"
@@ -860,22 +1048,15 @@ onBeforeUnmount(() => {
               class="alert-count"
               >{{ activeAlerts.length }}</span
             ></button
-          ><span class="current-user"
+          ><span class="current-user desktop-only-control"
             ><span class="avatar">{{
               user.display.slice(0, 1).toUpperCase()
             }}</span
             ><span
-              >{{ user.display
-              }}<small>{{
-                user.role === "admin"
-                  ? "管理员"
-                  : user.role === "member"
-                    ? "成员"
-                    : "只读"
-              }}</small></span
+              >{{ user.display }}<small>{{ roleLabel }}</small></span
             ></span
           ><button
-            class="icon-button"
+            class="icon-button desktop-only-control"
             aria-label="退出登录"
             title="退出登录"
             @click="$emit('logout')"
@@ -885,6 +1066,124 @@ onBeforeUnmount(() => {
         </div>
       </header>
       <div class="content">
+        <div
+          v-if="canInstall && !isStandalone && !installDismissed"
+          class="pwa-install-banner"
+        >
+          <div class="pwa-install-copy">
+            <strong>安装「见家 NVR」到主屏幕</strong>
+            <span>全屏无地址栏，桌面图标一键查看实时与回放</span>
+          </div>
+          <div class="pwa-install-actions">
+            <button class="primary" @click="triggerInstall()">安装</button>
+            <button
+              class="icon-button"
+              aria-label="暂不提示安装"
+              @click="dismissInstallBanner()"
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        </div>
+        <div
+          v-if="isStorageGroup"
+          class="mobile-segmented"
+          role="tablist"
+          aria-label="存储与任务分类"
+        >
+          <button
+            v-for="sub in [
+              ['libraries', '录像库'],
+              ['backups', '备份策略'],
+              ['tasks', '任务记录'],
+            ]"
+            :key="sub[0]"
+            role="tab"
+            :aria-selected="page === sub[0]"
+            :class="{ selected: page === sub[0] }"
+            @click="go(sub[0])"
+          >
+            {{ sub[1]
+            }}<span
+              v-if="sub[0] === 'tasks' && runningJobCount"
+              class="segmented-badge"
+              >{{ runningJobCount }}</span
+            >
+          </button>
+        </div>
+        <section
+          v-if="isMeGroup"
+          :class="[
+            'panel mobile-me-card',
+            { 'me-standalone-card': page === 'me' },
+          ]"
+          aria-label="本机账户与应用状态"
+        >
+          <div class="mobile-me-top">
+            <div class="mobile-me-user">
+              <span class="avatar">{{
+                user.display.slice(0, 1).toUpperCase()
+              }}</span>
+              <div class="mobile-me-meta">
+                <div class="mobile-me-name">
+                  <strong>{{ user.display }}</strong>
+                  <span class="badge green">{{ roleLabel }}</span>
+                </div>
+                <small>{{
+                  isStandalone
+                    ? "PWA 独立应用模式运行中"
+                    : serverHost + " · 浏览器访问"
+                }}</small>
+              </div>
+            </div>
+            <button
+              class="mobile-theme-toggle"
+              @click="toggleTheme()"
+              :aria-label="
+                themeState === 'light' ? '切换深色主题' : '切换浅色主题'
+              "
+            >
+              <Icon :name="themeState === 'light' ? 'moon' : 'sun'" />{{
+                themeState === "light" ? "深色" : "浅色"
+              }}
+            </button>
+          </div>
+          <div v-if="canInstall && !isStandalone" class="mobile-me-pwa-row">
+            <span>支持安装为独立桌面应用</span>
+            <button class="soft-primary" @click="triggerInstall()">
+              <Icon name="install" />添加到主屏幕
+            </button>
+          </div>
+          <div
+            v-else-if="isIosSafari && !isStandalone && supportsOfflineShell"
+            class="mobile-me-pwa-tip"
+          >
+            点击 Safari 底部「分享 → 添加到主屏幕」即可全屏作为 App 使用
+          </div>
+          <div v-else-if="!supportsOfflineShell" class="mobile-me-pwa-tip">
+            当前地址不支持离线应用；使用 HTTPS 访问后，可添加到主屏幕。
+          </div>
+        </section>
+        <div
+          v-if="isAdmin && isMeGroup"
+          class="mobile-segmented"
+          role="tablist"
+          aria-label="系统与账号分类"
+        >
+          <button
+            v-for="sub in [
+              ['settings', '录像与系统'],
+              ['accounts', '账号与设备'],
+            ]"
+            :key="sub[0]"
+            role="tab"
+            :aria-selected="page === sub[0]"
+            :class="{ selected: page === sub[0] }"
+            @click="go(sub[0])"
+          >
+            {{ sub[1] }}
+          </button>
+        </div>
         <div class="page-heading">
           <div>
             <div class="eyebrow">
@@ -922,8 +1221,12 @@ onBeforeUnmount(() => {
         <div v-if="notice" class="message success" role="status">
           {{ notice }}<button @click="notice = ''">关闭</button>
         </div>
-        <div v-if="!connected && !loading" class="message error">
-          与本地服务的连接已中断，显示的是最后一次成功获取的状态。
+        <div v-if="(!connected || !isOnline) && !loading" class="message error">
+          {{
+            !isOnline
+              ? "浏览器网络不可用，当前显示最后一次获取的状态；摄像头与录像状态以服务恢复后为准。"
+              : "与本地服务的连接已中断，显示的是最后一次成功获取的状态。"
+          }}
         </div>
         <div v-if="loading" class="empty panel">
           正在读取本地设备与录像信息…
@@ -1014,7 +1317,8 @@ onBeforeUnmount(() => {
                   policy(c.id).enabled
                     ? libraryName(policy(c.id).library_id)
                     : "尚未启用录像"
-                }}</span><button
+                }}</span
+                ><button
                   class="text-button"
                   @click="
                     selectedChannel = c.id;
@@ -1039,9 +1343,8 @@ onBeforeUnmount(() => {
               </div>
               <div v-for="j in jobs.slice(0, 4)" :key="j.id" class="list-row">
                 <div>
-                  <strong>{{ jobNames[j.kind] }}</strong><small>{{
-                    fmt(j.created, true)
-                  }}</small>
+                  <strong>{{ jobNames[j.kind] }}</strong
+                  ><small>{{ fmt(j.created, true) }}</small>
                 </div>
                 <span :class="['badge', badgeTone(j.state)]">{{
                   label(j.state)
@@ -1066,7 +1369,8 @@ onBeforeUnmount(() => {
               >
                 <span class="warning-mark"><Icon name="alertTriangle" /></span>
                 <div>
-                  <strong>{{ a.message }}</strong><small
+                  <strong>{{ a.message }}</strong
+                  ><small
                     >{{ fmt(a.last, true) }} · 已合并 {{ a.count }} 次</small
                   >
                 </div>
@@ -1086,7 +1390,10 @@ onBeforeUnmount(() => {
                     ['grid3', '三列'],
                   ]"
                   :key="layout[0]"
-                  :class="{ selected: liveLayout === layout[0] }"
+                  :class="[
+                    { selected: liveLayout === layout[0] },
+                    layout[0] === 'grid3' ? 'desktop-only-layout' : '',
+                  ]"
                   @click="liveLayout = layout[0]"
                 >
                   {{ layout[1] }}
@@ -1277,7 +1584,8 @@ onBeforeUnmount(() => {
                   activeSegment
                     ? channelName(activeSegment.channel_id)
                     : "录像回放"
-                }}</strong><span>{{
+                }}</strong
+                ><span>{{
                   activeSegment
                     ? fmt(activeSegment.start, true) +
                       " — " +
@@ -1445,7 +1753,8 @@ onBeforeUnmount(() => {
               class="list-row"
             >
               <div>
-                <strong>{{ mark.title }}</strong><small
+                <strong>{{ mark.title }}</strong
+                ><small
                   >{{ channelName(mark.channel_id) }} ·
                   {{ fmt(mark.start, true) }} — {{ fmt(mark.end) }}</small
                 >
@@ -1582,7 +1891,8 @@ onBeforeUnmount(() => {
                   : l.path || "等待重新关联目录"
               }}</code>
               <div class="capacity-label">
-                <strong>{{ bytes(l.used_bytes) }}</strong><span>{{
+                <strong>{{ bytes(l.used_bytes) }}</strong
+                ><span>{{
                   l.quota_bytes ? "配额 " + bytes(l.quota_bytes) : "未设置配额"
                 }}</span>
               </div>
@@ -1669,14 +1979,16 @@ onBeforeUnmount(() => {
               :key="b.id"
             >
               <div>
-                <strong>{{ b.name }}</strong><small
+                <strong>{{ b.name }}</strong
+                ><small
                   >{{ libraryName(b.source) }} → {{ libraryName(b.target) }} ·
                   每 {{ b.interval_hours }} 小时</small
                 ><small>上次调度：{{ fmt(b.last_run, true) }}</small>
               </div>
               <span :class="['badge', b.enabled ? 'green' : 'neutral']">{{
                 b.enabled ? "自动运行" : "已暂停"
-              }}</span><button
+              }}</span
+              ><button
                 :disabled="!!busy"
                 @click="
                   submitJob('copy', {
@@ -1750,7 +2062,8 @@ onBeforeUnmount(() => {
             <div class="record-policy" v-for="c in data.channels" :key="c.id">
               <div>
                 <div class="policy-title">
-                  <strong>{{ c.name }}</strong><span
+                  <strong>{{ c.name }}</strong
+                  ><span
                     :class="[
                       'badge',
                       policy(c.id).enabled ? 'green' : 'neutral',
@@ -1802,9 +2115,8 @@ onBeforeUnmount(() => {
             </div>
             <div v-for="c in data.channels" :key="c.id" class="health-row">
               <div>
-                <strong>{{ c.name }}</strong><small>{{
-                  health(c.id).reason
-                }}</small>
+                <strong>{{ c.name }}</strong
+                ><small>{{ health(c.id).reason }}</small>
               </div>
               <span :class="['badge', badgeTone(health(c.id).state)]">{{
                 label(health(c.id).state)
@@ -1946,13 +2258,64 @@ onBeforeUnmount(() => {
             "
           />
         </template>
-        <footer>
+        <template v-else-if="page === 'me'">
+          <section class="panel padded me-summary-panel">
+            <h2>本机服务与访问状态</h2>
+            <p class="muted">
+              当前访问地址
+              {{ serverHost }}，所有实时观看与回放均通过本机自动匹配连接。
+            </p>
+            <div class="me-status-grid">
+              <div class="me-status-item">
+                <small>服务状态</small>
+                <strong>{{
+                  connected ? "本地引擎运行中" : "正在重连本地服务"
+                }}</strong>
+              </div>
+              <div class="me-status-item">
+                <small>已授权通道</small>
+                <strong>{{ data.channels.length }} 路摄像头</strong>
+              </div>
+            </div>
+          </section>
+        </template>
+        <div
+          v-if="isMeGroup"
+          :class="[
+            'mobile-me-logout',
+            { 'me-standalone-logout': page === 'me' },
+          ]"
+        >
+          <button class="danger logout-full-button" @click="$emit('logout')">
+            <Icon name="logout" />退出本机登录
+          </button>
+          <p class="mobile-me-foot">见家 · 留下影像，也留住安心。</p>
+        </div>
+        <footer class="desktop-footer">
           见家 <span>·</span> 留下影像，也留住安心。<span class="push"
             >小米摄像头 · 本地管理</span
           >
         </footer>
       </div>
     </main>
+
+    <nav class="mobile-bottom-nav" aria-label="手机底部导航">
+      <button
+        v-for="t in mobileTabs"
+        :key="t.id"
+        :class="{ selected: t.active }"
+        :aria-current="t.active ? 'page' : undefined"
+        @click="go(t.target)"
+      >
+        <span class="bottom-nav-icon">
+          <Icon :name="t.icon" />
+          <span v-if="t.badge" :class="['bottom-nav-badge', t.tone]">{{
+            t.badge > 99 ? "99+" : t.badge
+          }}</span>
+        </span>
+        <span class="bottom-nav-label">{{ t.label }}</span>
+      </button>
+    </nav>
 
     <LibraryFiles
       v-if="fileLibrary"
@@ -2159,7 +2522,8 @@ onBeforeUnmount(() => {
           <div class="section-heading">
             <span :class="['badge', a.state === 'active' ? 'red' : 'green']">{{
               label(a.state)
-            }}</span><small>{{ fmt(a.last, true) }}</small>
+            }}</span
+            ><small>{{ fmt(a.last, true) }}</small>
           </div>
           <h3>{{ a.message }}</h3>
           <p class="muted">

@@ -31,6 +31,27 @@ func Shutdown() {
 	}
 }
 
+func platformUIHandler() http.HandlerFunc {
+	sub, _ := fs.Sub(ui, "ui")
+	files := http.FileServer(http.FS(sub))
+	return func(w http.ResponseWriter, r *http.Request) {
+		if i := strings.LastIndex(r.URL.Path, "/platform"); i >= 0 {
+			r.URL.Path = r.URL.Path[i+len("/platform"):]
+		}
+		if r.URL.Path == "" {
+			r.URL.Path = "/"
+		}
+		switch r.URL.Path {
+		case "/manifest.webmanifest":
+			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+		case "/sw.js", "/", "/index.html":
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		files.ServeHTTP(w, r)
+	}
+}
+
 type Credential struct {
 	AccessKey    string `yaml:"access_key"`
 	SecretKey    string `yaml:"secret_key"`
@@ -114,17 +135,7 @@ func Init() {
 	stored, _ := readAll[Channel](s.store, "restored_channels")
 	s.restoreChannels(stored)
 	s.applyDeviceOverrides()
-	sub, _ := fs.Sub(ui, "ui")
-	files := http.FileServer(http.FS(sub))
-	api.HandleFunc("platform/", func(w http.ResponseWriter, r *http.Request) {
-		if i := strings.LastIndex(r.URL.Path, "/platform"); i >= 0 {
-			r.URL.Path = r.URL.Path[i+len("/platform"):]
-		}
-		if r.URL.Path == "" {
-			r.URL.Path = "/"
-		}
-		files.ServeHTTP(w, r)
-	})
+	api.HandleFunc("platform/", platformUIHandler())
 	instance = s
 	s.unobserve = streams.OnProducerDial(s.observeConnection)
 	s.wg.Add(1)
