@@ -12,6 +12,20 @@ export interface DeviceRoute {
   channelId: string;
 }
 
+export function deviceHealthSummary(channels: Item[], health: Item[]) {
+  const states = channels.map((c) => health.find((h) => h.id === c.id)?.state || "unknown");
+  const recording = states.filter((state) => state === "recording").length;
+  const hasIssue = states.some((state) =>
+    ["unavailable", "storage_unavailable", "stalled", "auth_required"].includes(state),
+  );
+  const label = hasIssue ? "需关注"
+    : recording ? `${recording}/${channels.length} 路录像`
+    : states.includes("receiving") ? "正在接收画面"
+    : states.length && states.every((state) => state === "idle") ? "录像暂停"
+    : "等待检测";
+  return { recording, hasIssue, label, tone: hasIssue ? "amber" : recording ? "green" : "neutral" };
+}
+
 export function groupDevices(channels: Item[]): Device[] {
   const devices = new Map<string, Device>();
   for (const c of channels) {

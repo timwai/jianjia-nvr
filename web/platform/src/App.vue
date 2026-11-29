@@ -17,6 +17,7 @@ import {
   groupDevices,
   parseDeviceRoute,
   selectDeviceChannel,
+  deviceHealthSummary,
   type DeviceSection,
 } from "./devices";
 import Accounts from "./Accounts.vue";
@@ -96,10 +97,17 @@ watch(
   { immediate: true },
 );
 function syncRoute() {
+  const previous = [
+    page.value, deviceRoute.value?.deviceId, deviceRoute.value?.section,
+  ].join(":");
   error.value = "";
   notice.value = "";
   deviceRoute.value = parseDeviceRoute(location.hash, props.user.role);
   page.value = routeFromHash();
+  const current = [
+    page.value, deviceRoute.value?.deviceId, deviceRoute.value?.section,
+  ].join(":");
+  if (previous !== current) nextTick(() => window.scrollTo({ top: 0 }));
   if (deviceRoute.value) {
     applyDeviceSelection();
     const canonical = deviceHash(
@@ -558,6 +566,77 @@ const exportJobs = computed(() =>
     )
     .slice(0, 6),
 );
+const rangeChannel = computed(
+  () => selectedChannel.value || activeSegment.value?.channel_id || "",
+);
+const deviceFilter = ref<"all" | "recording" | "attention">("all");
+const deviceSummary = (d: Item) =>
+  deviceHealthSummary(d.channels, data.value.health);
+const deviceRecordingCount = (d: Item) => deviceSummary(d).recording;
+const deviceHasIssue = (d: Item) => deviceSummary(d).hasIssue;
+const deviceConnectionText = (d: Item) => {
+  const routes = new Set(d.channels.map(connection));
+  return routes.has("lan") && routes.has("relay") ? "局域网 / 中继"
+    : routes.has("lan") ? "局域网直连"
+    : routes.has("relay") ? "中继连接" : "自动匹配连接";
+};
+const filteredDevices = computed(() => {
+  if (deviceFilter.value === "recording")
+    return devices.value.filter((d) => deviceRecordingCount(d) > 0);
+  if (deviceFilter.value === "attention")
+    return devices.value.filter((d) => deviceHasIssue(d));
+  return devices.value;
+});
+const attentionDeviceCount = computed(
+  () => devices.value.filter((d) => deviceHasIssue(d)).length,
+);
+const replayTab = ref<"segments" | "export" | "bookmarks">("segments");
+const locateOpen = ref(false);
+const isToday = () => selectedDay.value === today();
+function shiftDay(delta: number) {
+  const base = new Date((selectedDay.value || today()) + "T12:00:00");
+  base.setDate(base.getDate() + delta);
+  const next = localDate(base.toISOString()).slice(0, 10);
+  const maxDay = today();
+  selectedDay.value = next > maxDay ? maxDay : next;
+}
+const filteredBookmarks = computed(() =>
+  (data.value.bookmarks || []).filter(
+    (m: Item) => !selectedChannel.value || m.channel_id === selectedChannel.value,
+  ),
+);
+function openExportForActive() {
+  if (activeSegment.value) {
+    rangeStart.value = localDate(activeSegment.value.start);
+    rangeEnd.value = localDate(activeSegment.value.end);
+  }
+  replayTab.value = "export";
+  nextTick(() => document.getElementById("replay-tools")?.scrollIntoView({ block: "nearest" }));
+}
+let bookmarkRequest = 0;
+async function jumpToBookmark(mark: Item) {
+  const day = localDate(mark.start).slice(0, 10);
+  selectedDay.value = day;
+  selectedChannel.value = mark.channel_id;
+  // Let filter watchers discard the previous playback before loading the target.
+  await nextTick();
+  if (
+    !isReplayPage.value || selectedDay.value !== day ||
+    selectedChannel.value !== mark.channel_id
+  ) return;
+  const sequence = ++bookmarkRequest;
+  const loaded = await loadSegments();
+  if (
+    !loaded || sequence !== bookmarkRequest || !isReplayPage.value ||
+    selectedDay.value !== day || selectedChannel.value !== mark.channel_id
+  ) return;
+  locateTime.value = localDate(mark.start);
+  await locate();
+  // Playback initially selects its whole segment; keep the saved bookmark range.
+  if (sequence !== bookmarkRequest || !isReplayPage.value) return;
+  rangeStart.value = localDate(mark.start);
+  rangeEnd.value = localDate(mark.end);
+}
 const activeWatching = computed(() => {
   const ids = new Set(viewChannels.value.map((c: Item) => c.id));
   return watching.value.filter((id) => ids.has(id));
@@ -661,7 +740,7 @@ async function loadSegments() {
     props.user.role === "viewer" ||
     (page.value === "device" && !activeDevice.value)
   )
-    return;
+    return false;
   const request = ++segmentRequest;
   try {
     const params = new URLSearchParams({
@@ -671,12 +750,14 @@ async function loadSegments() {
       to: dayEnd.value.toISOString(),
     });
     const v = await api("segments?" + params);
-    if (request !== segmentRequest) return;
+    if (request !== segmentRequest || disposed || !isReplayPage.value) return false;
     segments.value = v.segments;
     truncated.value = v.truncated;
+    return true;
   } catch (e) {
-    if (request !== segmentRequest) return;
+    if (request !== segmentRequest) return false;
     error.value = e instanceof Error ? e.message : "录像读取失败";
+    return false;
   }
 }
 watch(
@@ -711,6 +792,7 @@ async function savePolicy(c: Item, changes: Item) {
   });
 }
 function resetReplay() {
+  bookmarkRequest++;
   segmentRequest++;
   replayRequest++;
   playerSequence++;
@@ -955,7 +1037,7 @@ async function locate() {
 async function saveBookmark() {
   await act("bookmark", async () => {
     await api("bookmarks", "POST", {
-      channel_id: selectedChannel.value,
+      channel_id: rangeChannel.value,
       title: bookmarkTitle.value,
       start: new Date(rangeStart.value).toISOString(),
       end: new Date(rangeEnd.value).toISOString(),
@@ -989,7 +1071,7 @@ async function submitJob(kind: string, params: Item = {}) {
   await act(kind, async () => {
     await api("jobs", "POST", { kind, ...params });
     notice.value = jobNames[kind] + "已加入任务队列";
-    if (kind === "export") go("backups");
+    if (kind === "export") replayTab.value = "export";
   });
 }
 function newLibrary(l?: Item) {
@@ -1429,51 +1511,164 @@ onBeforeUnmount(() => {
         </template>
         <template v-else-if="page === 'devices'">
           <div v-if="!devices.length" class="panel empty">
+            <span class="large-clock"><Icon name="live" /></span>
             <h2>还没有可访问的设备</h2>
             <p>
               {{
                 isAdmin
-                  ? "从小米账号导入摄像头后，即可查看设备。"
+                  ? "从小米账号导入摄像头后，即可查看设备实时画面与历史录像。"
                   : "请联系管理员接入并分配设备。"
               }}
             </p>
-            <button v-if="isAdmin" @click="go('accounts')">导入设备</button>
+            <button v-if="isAdmin" class="primary" @click="go('accounts')">
+              导入设备
+            </button>
           </div>
-          <section v-else class="device-grid">
-            <article v-for="d in devices" :key="d.id" class="panel device-card">
-              <a
-                :href="deviceHash(d.id)"
-                class="device-card-preview"
-                :aria-label="'打开设备 ' + d.name"
-                ><Icon name="live" /><span
-                  >{{ d.channels.length }} 个镜头</span
-                ></a
-              >
-              <div class="device-card-info">
-                <a :href="deviceHash(d.id)"
-                  ><h2>{{ d.name }}</h2></a
+          <template v-else>
+            <div class="device-summary-bar panel">
+              <div class="device-summary-metrics">
+                <span class="device-metric-pill"
+                  ><strong>{{ devices.length }}</strong> 台设备</span
                 >
-                <p class="muted">{{ d.model }}</p>
-                <div class="device-channel-states">
-                  <span
-                    v-for="c in d.channels"
-                    :key="c.id"
-                    :class="['badge', badgeTone(health(c.id).state)]"
-                    >{{ d.channels.length > 1 ? "镜头 " + c.lens + " · " : ""
-                    }}{{ label(health(c.id).state) }}</span
-                  >
-                </div>
+                <span class="device-metric-pill green"
+                  ><strong>{{
+                    devices.filter((d) => deviceRecordingCount(d) > 0).length
+                  }}</strong>
+                  台录像中</span
+                >
+                <span
+                  v-if="attentionDeviceCount"
+                  class="device-metric-pill amber"
+                  ><strong>{{ attentionDeviceCount }}</strong> 台需关注</span
+                >
               </div>
-              <nav class="device-card-actions" :aria-label="d.name + ' 功能'">
-                <a :href="deviceHash(d.id)">实时</a
-                ><a
-                  v-if="user.role !== 'viewer'"
-                  :href="deviceHash(d.id, 'recordings')"
-                  >回放</a
-                ><a v-if="isAdmin" :href="deviceHash(d.id, 'controls')">控制</a>
-              </nav>
-            </article>
-          </section>
+              <div class="device-summary-controls">
+                <div
+                  class="layout-switch"
+                  role="group"
+                  aria-label="设备状态筛选"
+                >
+                  <button
+                    v-for="item in [
+                      ['all', '全部'],
+                      ['recording', '录像中'],
+                      ['attention', '需关注'],
+                    ]"
+                    :key="item[0]"
+                    :class="{ selected: deviceFilter === item[0] }"
+                    :aria-pressed="deviceFilter === item[0]"
+                    @click="deviceFilter = item[0] as any"
+                  >
+                    {{ item[1] }}
+                  </button>
+                </div>
+                <button class="soft-primary" @click="go('live')">
+                  <Icon name="live" />多画面实况
+                </button>
+              </div>
+            </div>
+            <div v-if="!filteredDevices.length" class="panel empty compact">
+              当前筛选条件下没有匹配的设备。
+              <button class="text-button" @click="deviceFilter = 'all'">
+                查看全部设备
+              </button>
+            </div>
+            <section v-else class="device-grid">
+              <article
+                v-for="d in filteredDevices"
+                :key="d.id"
+                class="panel device-card"
+              >
+                <a
+                  :href="deviceHash(d.id)"
+                  class="device-card-stage"
+                  :aria-label="'打开设备 ' + d.name + ' 实时画面'"
+                >
+                  <span class="device-stage-lens">{{
+                    d.channels.length > 1
+                      ? `双镜头 · ${d.channels.length} 路`
+                      : "单镜头"
+                  }}</span>
+                  <span class="device-stage-conn">
+                    <span
+                      :class="[
+                        'lens-status-dot',
+                        deviceHasIssue(d)
+                          ? 'amber'
+                          : deviceRecordingCount(d)
+                            ? 'green'
+                            : 'neutral',
+                      ]"
+                    ></span
+                    >{{ deviceConnectionText(d) }}
+                  </span>
+                  <span class="preview-reticle"><Icon name="play" /></span>
+                  <span class="preview-caption">进入实时画面</span>
+                </a>
+                <div class="device-card-info">
+                  <div class="device-card-title-row">
+                    <div>
+                      <a :href="deviceHash(d.id)"
+                        ><h2>{{ d.name }}</h2></a
+                      >
+                      <p class="muted">{{ d.model || "小米摄像头" }}</p>
+                    </div>
+                    <span
+                      :class="[
+                        'badge',
+                        deviceHasIssue(d)
+                          ? 'amber'
+                          : deviceRecordingCount(d)
+                            ? 'green'
+                            : 'neutral',
+                      ]"
+                    >
+                      {{
+                        deviceSummary(d).label
+                      }}
+                    </span>
+                  </div>
+                  <div class="device-channel-list">
+                    <div
+                      v-for="c in d.channels"
+                      :key="c.id"
+                      class="device-channel-row"
+                    >
+                      <span class="device-channel-name">
+                        <span
+                          :class="[
+                            'lens-status-dot',
+                            badgeTone(health(c.id).state),
+                          ]"
+                        ></span>
+                        {{ d.channels.length > 1 ? `镜头 ${c.lens}` : "主画面" }}
+                        <small v-if="user.role !== 'viewer'">{{
+                          policy(c.id).enabled
+                            ? libraryName(policy(c.id).library_id)
+                            : "未启用录像"
+                        }}</small>
+                      </span>
+                      <span
+                        :class="['badge', badgeTone(health(c.id).state)]"
+                        >{{ label(health(c.id).state) }}</span
+                      >
+                    </div>
+                  </div>
+                </div>
+                <nav class="device-card-actions" :aria-label="d.name + ' 功能'">
+                  <a :href="deviceHash(d.id)"
+                    ><Icon name="live" /><span>实时</span></a
+                  ><a
+                    v-if="user.role !== 'viewer'"
+                    :href="deviceHash(d.id, 'recordings')"
+                    ><Icon name="recordings" /><span>回放</span></a
+                  ><a v-if="isAdmin" :href="deviceHash(d.id, 'controls')"
+                    ><Icon name="sliders" /><span>控制</span></a
+                  >
+                </nav>
+              </article>
+            </section>
+          </template>
         </template>
         <template v-else-if="page === 'overview'">
           <section class="stat-grid" aria-label="运行概况">
@@ -1620,15 +1815,23 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="contentPage === 'live'">
-          <div class="live-toolbar panel">
+          <div
+            v-if="page !== 'device' || viewChannels.length > 1"
+            class="live-toolbar panel"
+          >
             <div class="live-toolbar-left">
               <div class="layout-switch" role="group" aria-label="画面布局">
                 <button
-                  v-for="layout in [
-                    ['grid1', '单画面'],
-                    ['grid2', '双列'],
-                    ['grid3', '三列'],
-                  ]"
+                  v-for="layout in page === 'device'
+                    ? [
+                        ['grid1', '单列'],
+                        ['grid2', '双镜头并排'],
+                      ]
+                    : [
+                        ['grid1', '单画面'],
+                        ['grid2', '双列'],
+                        ['grid3', '三列'],
+                      ]"
                   :key="layout[0]"
                   :class="[
                     { selected: liveLayout === layout[0] },
@@ -1653,7 +1856,9 @@ onBeforeUnmount(() => {
                 :disabled="!viewChannels.length || allWatching"
                 @click="watching = viewChannels.map((c: Item) => c.id)"
               >
-                <Icon name="play" />打开全部画面
+                <Icon name="play" />{{
+                  page === "device" ? "打开全部镜头" : "打开全部画面"
+                }}
               </button>
             </div>
           </div>
@@ -1671,7 +1876,15 @@ onBeforeUnmount(() => {
               前往账号管理
             </button>
           </div>
-          <section v-else :class="['live-grid', liveLayout]">
+          <section
+            v-else
+            :class="[
+              'live-grid',
+              page === 'device' && viewChannels.length === 1
+                ? 'grid1 device-single-live'
+                : liveLayout,
+            ]"
+          >
             <article
               class="panel live-card"
               v-for="c in viewChannels"
@@ -1739,10 +1952,11 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else-if="isReplayPage">
-          <div class="panel filter-panel">
-            <div class="filter-bar">
-              <label
-                >摄像头<select
+          <div class="panel replay-toolbar">
+            <div class="replay-toolbar-main">
+              <div v-if="page !== 'device' || viewChannels.length > 1" class="replay-field">
+                <select
+                  aria-label="选择摄像头"
                   :value="selectedChannel"
                   @change="
                     page === 'device'
@@ -1754,337 +1968,573 @@ onBeforeUnmount(() => {
                   "
                 >
                   <option v-if="page !== 'device'" value="">全部摄像头</option>
-                  <option v-for="c in viewChannels" :value="c.id">
+                  <option v-for="c in viewChannels" :key="c.id" :value="c.id">
                     {{ c.name }}
                   </option>
-                </select></label
-              ><label>日期<input type="date" v-model="selectedDay" /></label
-              ><label
-                >录像库<select v-model="selectedLibrary">
-                  <option value="">合并全部录像库</option>
-                  <option v-for="l in data.libraries" :value="l.id">
+                </select>
+              </div>
+              <div class="replay-date-group" role="group" aria-label="选择录像日期">
+                <button
+                  class="icon-button"
+                  aria-label="前一天"
+                  title="前一天"
+                  @click="shiftDay(-1)"
+                >
+                  <Icon name="chevronLeft" />
+                </button>
+                <input
+                  type="date"
+                  aria-label="录像日期"
+                  :max="today()"
+                  v-model="selectedDay"
+                />
+                <button
+                  class="icon-button"
+                  aria-label="后一天"
+                  title="后一天"
+                  :disabled="isToday()"
+                  @click="shiftDay(1)"
+                >
+                  <Icon name="chevronRight" />
+                </button>
+                <button
+                  v-if="!isToday()"
+                  class="replay-today-btn"
+                  @click="selectedDay = today()"
+                >
+                  今天
+                </button>
+              </div>
+              <div class="replay-field replay-lib-field">
+                <select aria-label="选择录像库" v-model="selectedLibrary">
+                  <option value="">全部录像库</option>
+                  <option v-for="l in data.libraries" :key="l.id" :value="l.id">
                     {{ l.name }}
                   </option>
-                </select></label
-              ><button class="push" @click="loadSegments()">
-                <Icon name="refresh" />刷新索引
-              </button>
+                </select>
+              </div>
+              <div class="replay-toolbar-actions">
+                <button
+                  :class="{ 'soft-primary': locateOpen }"
+                  @click="locateOpen = !locateOpen"
+                >
+                  <Icon name="search" />精准定位
+                </button>
+                <button
+                  class="icon-button"
+                  aria-label="刷新索引"
+                  title="刷新索引"
+                  @click="loadSegments()"
+                >
+                  <Icon name="refresh" />
+                </button>
+              </div>
             </div>
-            <div class="filter-bar filter-locate">
-              <label
-                >定位时间<input
+            <div v-if="locateOpen" class="replay-locate-drawer">
+              <label>
+                <span>定位至精确时间点</span>
+                <input
                   type="datetime-local"
                   step="0.001"
-                  v-model="locateTime" /></label
-              ><button :disabled="!locateTime || !!busy" @click="locate()">
+                  v-model="locateTime"
+                />
+              </label>
+              <button
+                class="primary"
+                :disabled="!locateTime || !!busy"
+                @click="locate()"
+              >
                 定位并播放
               </button>
             </div>
           </div>
-          <section class="panel replay-panel">
-            <div class="replay-screen">
-              <video
-                v-if="replayURL"
-                ref="replayVideo"
-                controls
-                autoplay
-                playsinline
-                @error="replayError"
-                @loadeddata="prefetchNext()"
-                @loadedmetadata="
-                  replayVideo && (replayVideo.currentTime = requestedSeek)
-                "
-                @ended="adjacentSegment(1, true)"
-              ></video>
-              <div v-else class="replay-placeholder">
-                <span class="large-clock"><Icon name="recordings" /></span
-                ><strong>{{ replayStatus || "选择时间轴上的录像" }}</strong>
-                <p>支持原画时直接播放，仅在浏览器需要时转换格式。</p>
-                <div
-                  v-if="
-                    activeSegment && (!replayPending || replayMode === 'native')
-                  "
-                  class="replay-actions"
-                >
-                  <button
-                    v-if="activeSegment && !replayPending"
-                    @click="
-                      playSegment(
-                        activeSegment,
-                        replayOffset + requestedSeek,
-                        replayMode,
-                      )
-                    "
-                  >
-                    重试播放
-                  </button>
-                  <button
-                    v-if="activeSegment && replayMode === 'native'"
-                    @click="
-                      playSegment(activeSegment, requestedSeek, 'compatible')
-                    "
-                  >
-                    切换兼容播放
-                  </button>
-                </div>
-              </div>
-            </div>
-            <div class="replay-caption">
-              <div>
-                <strong>{{
-                  activeSegment
-                    ? channelName(activeSegment.channel_id)
-                    : "录像回放"
-                }}</strong
-                ><span>{{
-                  activeSegment
-                    ? fmt(activeSegment.start, true) +
-                      " — " +
-                      fmt(activeSegment.end)
-                    : "绿色表示已有录像，空白表示没有已索引的分片"
-                }}</span>
-                <small v-if="activeSegment">{{
-                  replayMode === "native"
-                    ? "原画回放"
-                    : "兼容回放 · 最高 720p · 边转换边播放"
-                }}</small>
-              </div>
-              <button
-                v-if="activeSegment && replayURL && replayMode === 'native'"
-                @click="
-                  playSegment(
-                    activeSegment,
-                    replayVideo?.currentTime || requestedSeek,
-                    'compatible',
-                  )
-                "
-              >
-                兼容播放
-              </button>
-              <button
-                :disabled="!activeSegment || !!busy"
-                @click="adjacentSegment(-1)"
-              >
-                上一片</button
-              ><button
-                :disabled="!activeSegment || !!busy"
-                @click="adjacentSegment(1)"
-              >
-                下一片
-              </button>
-            </div>
-            <div class="timeline">
-              <div class="time-labels">
-                <span v-for="n in 7"
-                  >{{ String((n - 1) * 4).padStart(2, "0") }}:00</span
-                >
-              </div>
-              <div
-                class="timeline-row"
-                v-for="c in filteredChannels"
-                :key="c.id"
-              >
-                <span>{{ c.name }}</span>
-                <div class="time-track">
-                  <button
-                    v-for="s in segments.filter((s) => s.channel_id === c.id)"
-                    :key="s.id"
-                    :style="barStyle(s)"
-                    :class="{ active: activeSegment?.id === s.id }"
-                    @click="playSegment(s)"
-                    :aria-label="c.name + ' ' + fmt(s.start) + ' 录像'"
-                    :title="fmt(s.start) + ' · ' + duration(s)"
-                  ></button>
-                </div>
-              </div>
-            </div>
-          </section>
+
           <div v-if="truncated" class="message error">
             本次返回了 10,000 个分片，请缩小日期或摄像头范围。
           </div>
-          <div v-if="gaps.length" class="gap-note">
-            {{ gaps.length }} 处已知分片间隔超过 2 秒。录像空白不会被标为正常。
+
+          <div class="replay-workspace">
+            <div class="replay-stage-col">
+              <section class="panel replay-player-card">
+                <div class="replay-screen">
+                  <video
+                    v-if="replayURL"
+                    ref="replayVideo"
+                    controls
+                    autoplay
+                    playsinline
+                    @error="replayError"
+                    @loadeddata="prefetchNext()"
+                    @loadedmetadata="
+                      replayVideo && (replayVideo.currentTime = requestedSeek)
+                    "
+                    @ended="adjacentSegment(1, true)"
+                  ></video>
+                  <div v-else class="replay-placeholder">
+                    <span class="large-clock"><Icon name="recordings" /></span>
+                    <strong>{{
+                      replayStatus ||
+                      (segments.length
+                        ? "点击下方时间轴或右侧分片开始播放"
+                        : "当前日期暂无已索引录像")
+                    }}</strong>
+                    <p>支持原画时直接播放，仅在浏览器需要时自动转码。</p>
+                    <div
+                      v-if="
+                        activeSegment &&
+                        (!replayPending || replayMode === 'native')
+                      "
+                      class="replay-actions"
+                    >
+                      <button
+                        v-if="activeSegment && !replayPending"
+                        class="primary"
+                        @click="
+                          playSegment(
+                            activeSegment,
+                            replayOffset + requestedSeek,
+                            replayMode,
+                          )
+                        "
+                      >
+                        重试播放
+                      </button>
+                      <button
+                        v-if="activeSegment && replayMode === 'native'"
+                        @click="
+                          playSegment(
+                            activeSegment,
+                            requestedSeek,
+                            'compatible',
+                          )
+                        "
+                      >
+                        切换兼容播放
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div class="replay-control-bar">
+                  <div class="replay-now-playing">
+                    <div class="replay-now-title">
+                      <strong>{{
+                        activeSegment
+                          ? channelName(activeSegment.channel_id)
+                          : "等待选择录像分片"
+                      }}</strong>
+                      <span
+                        v-if="activeSegment"
+                        :class="[
+                          'badge',
+                          replayMode === 'native' ? 'green' : 'amber',
+                        ]"
+                      >
+                        {{
+                          replayMode === "native" ? "原画直出" : "兼容 720p"
+                        }}
+                      </span>
+                    </div>
+                    <small>{{
+                      activeSegment
+                        ? `${fmt(activeSegment.start, true)} — ${fmt(activeSegment.end)} · ${activeSegment.codec.toUpperCase()} · ${duration(activeSegment)}`
+                        : "绿色区间表示已有录像，点击任意分片即可定位回放"
+                    }}</small>
+                  </div>
+                  <div class="replay-control-actions">
+                    <button
+                      :disabled="!activeSegment || !!busy"
+                      @click="adjacentSegment(-1)"
+                    >
+                      <Icon name="chevronLeft" />上一片
+                    </button>
+                    <button
+                      :disabled="!activeSegment || !!busy"
+                      @click="adjacentSegment(1)"
+                    >
+                      下一片<Icon name="chevronRight" />
+                    </button>
+                    <button
+                      v-if="
+                        activeSegment && replayURL && replayMode === 'native'
+                      "
+                      @click="
+                        playSegment(
+                          activeSegment,
+                          replayVideo?.currentTime || requestedSeek,
+                          'compatible',
+                        )
+                      "
+                    >
+                      兼容播放
+                    </button>
+                    <button
+                      v-if="activeSegment"
+                      class="soft-primary"
+                      @click="openExportForActive()"
+                    >
+                      <Icon name="scissors" />裁切此段
+                    </button>
+                    <a
+                      v-if="activeSegment?.locations?.length"
+                      :href="
+                        API +
+                        'media/' +
+                        activeSegment.locations[0].id +
+                        '/original'
+                      "
+                      class="button-link"
+                      title="下载当前原始录像文件"
+                    >
+                      <Icon name="download" />原画
+                    </a>
+                  </div>
+                </div>
+              </section>
+
+              <section class="panel replay-timeline-card">
+                <div class="replay-timeline-head">
+                  <div class="replay-timeline-title">
+                    <h2>24 小时时间轴</h2>
+                    <span class="badge neutral">{{ segments.length }} 片</span>
+                    <span v-if="gaps.length" class="badge amber">
+                      {{ gaps.length }} 处缺口 (&gt;2s)
+                    </span>
+                  </div>
+                  <div class="replay-timeline-legend">
+                    <span><i class="legend-dot seg"></i>已录像</span>
+                    <span><i class="legend-dot active"></i>当前播放</span>
+                  </div>
+                </div>
+                <div class="timeline replay-timeline">
+                  <div class="time-labels">
+                    <span v-for="n in 7" :key="n"
+                      >{{ String((n - 1) * 4).padStart(2, "0") }}:00</span
+                    >
+                  </div>
+                  <div
+                    class="timeline-row"
+                    v-for="c in filteredChannels"
+                    :key="c.id"
+                  >
+                    <span :title="c.name">{{ c.name }}</span>
+                    <div class="time-track">
+                      <button
+                        v-for="s in segments.filter(
+                          (s) => s.channel_id === c.id,
+                        )"
+                        :key="s.id"
+                        :style="barStyle(s)"
+                        :class="{ active: activeSegment?.id === s.id }"
+                        @click="playSegment(s)"
+                        :aria-label="c.name + ' ' + fmt(s.start) + ' 录像'"
+                        :title="fmt(s.start) + ' · ' + duration(s)"
+                      ></button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <aside class="replay-side-col">
+              <section id="replay-tools" class="panel replay-side-panel">
+                <div
+                  class="replay-side-tabs"
+                  role="tablist"
+                  aria-label="回放工具与列表"
+                >
+                  <button
+                    role="tab"
+                    :aria-selected="replayTab === 'segments'"
+                    :class="{ selected: replayTab === 'segments' }"
+                    @click="replayTab = 'segments'"
+                  >
+                    分片
+                    <span class="side-tab-count">{{ segments.length }}</span>
+                  </button>
+                  <button
+                    role="tab"
+                    :aria-selected="replayTab === 'export'"
+                    :class="{ selected: replayTab === 'export' }"
+                    @click="replayTab = 'export'"
+                  >
+                    裁切导出
+                    <span v-if="exportJobs.length" class="side-tab-count">{{
+                      exportJobs.length
+                    }}</span>
+                  </button>
+                  <button
+                    role="tab"
+                    :aria-selected="replayTab === 'bookmarks'"
+                    :class="{ selected: replayTab === 'bookmarks' }"
+                    @click="replayTab = 'bookmarks'"
+                  >
+                    书签
+                    <span
+                      v-if="filteredBookmarks.length"
+                      class="side-tab-count"
+                      >{{ filteredBookmarks.length }}</span
+                    >
+                  </button>
+                </div>
+
+                <!-- Tab 1: 分片列表 -->
+                <div
+                  v-if="replayTab === 'segments'"
+                  class="replay-side-body replay-segments-body"
+                >
+                  <div v-if="!segments.length" class="empty compact">
+                    <span class="large-clock"><Icon name="recordings" /></span>
+                    这一天还没有录像
+                    <p>启用摄像头录像后，完成的分片会出现在这里。</p>
+                  </div>
+                  <template v-else>
+                    <div class="replay-side-list">
+                      <div
+                        v-for="s in [...segments].reverse().slice(0, 100)"
+                        :key="s.id"
+                        :class="[
+                          'replay-seg-item',
+                          { active: activeSegment?.id === s.id },
+                        ]"
+                      >
+                        <button
+                          class="segment-play"
+                          :disabled="!!busy"
+                          @click="playSegment(s)"
+                          :aria-label="'播放 ' + fmt(s.start)"
+                        >
+                          <Icon name="play" />
+                        </button>
+                        <button
+                          class="replay-seg-main"
+                          :disabled="!!busy"
+                          @click="playSegment(s)"
+                        >
+                          <strong>{{ fmt(s.start) }} — {{ fmt(s.end) }}</strong>
+                          <small
+                            >{{ channelName(s.channel_id) }} ·
+                            {{ s.codec.toUpperCase() }} · {{ duration(s) }}</small
+                          >
+                          <div class="replay-seg-tags">
+                            <span
+                              v-for="loc in s.locations"
+                              :key="loc.id"
+                              class="badge neutral"
+                              >{{ libraryName(loc.library_id) }}</span
+                            >
+                          </div>
+                        </button>
+                        <a
+                          :href="API + 'media/' + s.locations[0].id + '/original'"
+                          class="icon-button replay-seg-dl"
+                          aria-label="下载原始文件"
+                          title="下载原始文件"
+                        >
+                          <Icon name="download" />
+                        </a>
+                      </div>
+                    </div>
+                    <p v-if="segments.length > 100" class="replay-side-foot">
+                      列表展示最新 100 片，时间轴包含当日全部分片。
+                    </p>
+                  </template>
+                </div>
+
+                <!-- Tab 2: 裁切导出 & 我的导出文件 -->
+                <div v-else-if="replayTab === 'export'" class="replay-side-body">
+                  <div class="replay-tool-section">
+                    <div class="replay-tool-head">
+                      <h3>按时段裁切导出 MP4</h3>
+                      <button
+                        v-if="activeSegment"
+                        class="text-button"
+                        @click="openExportForActive()"
+                      >
+                        填入当前分片
+                      </button>
+                    </div>
+                    <p class="muted">
+                      按实际时间裁切封装；包含缺口的范围需分段导出。
+                    </p>
+                    <div class="replay-tool-form">
+                      <label>
+                        <span>开始时间</span>
+                        <input
+                          type="datetime-local"
+                          step="0.001"
+                          v-model="rangeStart"
+                        />
+                      </label>
+                      <label>
+                        <span>结束时间</span>
+                        <input
+                          type="datetime-local"
+                          step="0.001"
+                          v-model="rangeEnd"
+                        />
+                      </label>
+                      <button
+                        class="primary"
+                        :disabled="
+                          !rangeChannel ||
+                          !rangeStart ||
+                          !rangeEnd ||
+                          !!busy
+                        "
+                        @click="
+                          submitJob('export', {
+                            channel_id: rangeChannel,
+                            start: new Date(rangeStart).toISOString(),
+                            end: new Date(rangeEnd).toISOString(),
+                          })
+                        "
+                      >
+                        <Icon name="download" />生成导出文件
+                      </button>
+                      <small v-if="!rangeChannel" class="muted"
+                        >请先选择摄像头或播放一段录像。</small
+                      >
+                    </div>
+                  </div>
+                  <div class="replay-tool-section">
+                    <div class="replay-tool-head">
+                      <h3>我的导出文件</h3>
+                      <span class="muted">最近 6 项</span>
+                    </div>
+                    <div v-if="!exportJobs.length" class="empty compact">
+                      还没有导出记录
+                    </div>
+                    <div v-else class="replay-compact-list">
+                      <div
+                        v-for="j in exportJobs"
+                        :key="j.id"
+                        class="replay-compact-row"
+                      >
+                        <div class="replay-compact-info">
+                          <strong>{{ channelName(j.channel_id) }}</strong>
+                          <small
+                            >{{ fmt(j.start) }} — {{ fmt(j.end) }} ·
+                            {{ j.error || label(j.state) }}</small
+                          >
+                        </div>
+                        <a
+                          v-if="j.state === 'completed'"
+                          class="button-link"
+                          :href="API + 'jobs/' + j.id + '/file'"
+                          ><Icon name="download" />MP4</a
+                        >
+                        <span
+                          v-else
+                          :class="[
+                            'badge',
+                            j.state === 'failed' ? 'red' : 'neutral',
+                          ]"
+                          >{{ label(j.state) }}</span
+                        >
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Tab 3: 时段书签 -->
+                <div v-else class="replay-side-body">
+                  <div class="replay-tool-section">
+                    <div class="replay-tool-head">
+                      <h3>新增时段书签</h3>
+                    </div>
+                    <p class="muted">
+                      记录重要时刻便于快速定位；标记不会延长录像保留期。
+                    </p>
+                    <div class="replay-tool-form">
+                      <label>
+                        <span>标记名称</span>
+                        <input
+                          v-model="bookmarkTitle"
+                          maxlength="200"
+                          placeholder="例如：门口来访、快递签收"
+                        />
+                      </label>
+                      <div class="field-pair">
+                        <label>
+                          <span>开始</span>
+                          <input
+                            type="datetime-local"
+                            step="0.001"
+                            v-model="rangeStart"
+                          />
+                        </label>
+                        <label>
+                          <span>结束</span>
+                          <input
+                            type="datetime-local"
+                            step="0.001"
+                            v-model="rangeEnd"
+                          />
+                        </label>
+                      </div>
+                      <button
+                        class="primary"
+                        :disabled="
+                          !bookmarkTitle.trim() ||
+                          !rangeChannel ||
+                          !rangeStart ||
+                          !rangeEnd ||
+                          !!busy
+                        "
+                        @click="saveBookmark()"
+                      >
+                        <Icon name="bookmark" />保存此时段书签
+                      </button>
+                    </div>
+                  </div>
+                  <div class="replay-tool-section">
+                    <div class="replay-tool-head">
+                      <h3>已标记的时段</h3>
+                      <span class="muted">{{ filteredBookmarks.length }} 条</span>
+                    </div>
+                    <div v-if="!filteredBookmarks.length" class="empty compact">
+                      还没有已标记的时段
+                    </div>
+                    <div v-else class="replay-compact-list">
+                      <div
+                        v-for="mark in filteredBookmarks"
+                        :key="mark.id"
+                        class="replay-compact-row bookmark-item"
+                      >
+                        <div class="replay-compact-info">
+                          <strong>{{ mark.title }}</strong>
+                          <small
+                            >{{ channelName(mark.channel_id) }} ·
+                            {{ fmt(mark.start, true) }}</small
+                          >
+                        </div>
+                        <div class="row-actions">
+                          <button
+                            class="soft-primary"
+                            @click="jumpToBookmark(mark)"
+                          >
+                            定位
+                          </button>
+                          <ConfirmAction
+                            label="移除"
+                            title="移除这个时段书签？"
+                            message="将永久移除此书签，原始录像仍按现有保留策略保存。"
+                            button-class="text-button"
+                            :disabled="!!busy"
+                            @confirm="
+                              act('delete-mark', async () => {
+                                await api('bookmarks/' + mark.id, 'DELETE');
+                              })
+                            "
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </aside>
           </div>
-          <section class="panel padded export-bar">
-            <div>
-              <h2>导出与标记</h2>
-              <p class="muted">
-                按实际时间裁切为
-                MP4；有缺口的范围需分开导出。标记不会延长录像保留期。
-              </p>
-            </div>
-            <div class="export-groups">
-              <div class="export-group">
-                <label
-                  >从<input
-                    type="datetime-local"
-                    step="0.001"
-                    v-model="rangeStart" /></label
-                ><label
-                  >至<input
-                    type="datetime-local"
-                    step="0.001"
-                    v-model="rangeEnd" /></label
-                ><button
-                  class="primary"
-                  :disabled="
-                    !selectedChannel || !rangeStart || !rangeEnd || !!busy
-                  "
-                  @click="
-                    submitJob('export', {
-                      channel_id: selectedChannel,
-                      start: new Date(rangeStart).toISOString(),
-                      end: new Date(rangeEnd).toISOString(),
-                    })
-                  "
-                >
-                  <Icon name="download" />生成导出文件
-                </button>
-              </div>
-              <div class="export-group">
-                <label
-                  >标记名称<input
-                    v-model="bookmarkTitle"
-                    maxlength="200"
-                    placeholder="例如：门口来访" /></label
-                ><button
-                  :disabled="
-                    !bookmarkTitle.trim() ||
-                    !selectedChannel ||
-                    !rangeStart ||
-                    !rangeEnd ||
-                    !!busy
-                  "
-                  @click="saveBookmark()"
-                >
-                  <Icon name="bookmark" />标记此时段
-                </button>
-              </div>
-            </div>
-          </section>
-          <section v-if="exportJobs.length" class="panel padded export-results">
-            <div class="section-heading">
-              <h2>我的导出文件</h2>
-              <span class="muted">显示最近 6 项</span>
-            </div>
-            <div v-for="j in exportJobs" :key="j.id" class="list-row">
-              <div>
-                <strong
-                  >{{ channelName(j.channel_id) }} · {{ fmt(j.start) }} —
-                  {{ fmt(j.end) }}</strong
-                ><small>{{ j.error || label(j.state) }}</small>
-              </div>
-              <a
-                v-if="j.state === 'completed'"
-                class="button-link"
-                :href="API + 'jobs/' + j.id + '/file'"
-                ><Icon name="download" />下载 MP4</a
-              >
-              <span
-                v-else
-                :class="['badge', j.state === 'failed' ? 'red' : 'neutral']"
-                >{{ label(j.state) }}</span
-              >
-            </div>
-          </section>
-          <section
-            v-if="data.bookmarks?.length"
-            class="panel padded"
-            style="margin-bottom: 24px"
-          >
-            <div class="section-heading">
-              <h2>已标记的时段</h2>
-            </div>
-            <div
-              v-for="mark in data.bookmarks.filter(
-                (m: Item) =>
-                  !selectedChannel || m.channel_id === selectedChannel,
-              )"
-              :key="mark.id"
-              class="list-row"
-            >
-              <div>
-                <strong>{{ mark.title }}</strong
-                ><small
-                  >{{ channelName(mark.channel_id) }} ·
-                  {{ fmt(mark.start, true) }} — {{ fmt(mark.end) }}</small
-                >
-              </div>
-              <div class="row-actions">
-                <button
-                  @click="
-                    selectedDay = localDate(mark.start).slice(0, 10);
-                    selectedChannel = mark.channel_id;
-                    rangeStart = localDate(mark.start);
-                    rangeEnd = localDate(mark.end);
-                    locateTime = localDate(mark.start);
-                    loadSegments();
-                  "
-                >
-                  定位时段</button
-                ><button
-                  class="text-button"
-                  :disabled="!!busy"
-                  @click="
-                    act('delete-mark', async () => {
-                      await api('bookmarks/' + mark.id, 'DELETE');
-                    })
-                  "
-                >
-                  移除标记
-                </button>
-              </div>
-            </div>
-          </section>
-          <section class="panel">
-            <div class="section-heading padded">
-              <h2>
-                已完成的分片
-                <span class="badge neutral">{{ segments.length }}</span>
-              </h2>
-              <span class="muted">副本合并显示</span>
-            </div>
-            <div v-if="!segments.length" class="empty">
-              <span class="large-clock"><Icon name="recordings" /></span
-              >这一天还没有录像
-              <p>在「设置」中启用摄像头录像，完成的分片会出现在这里。</p>
-            </div>
-            <div
-              v-for="s in [...segments].reverse().slice(0, 100)"
-              :key="s.id"
-              class="segment-row"
-            >
-              <button
-                class="segment-play"
-                :disabled="!!busy"
-                @click="playSegment(s)"
-                :aria-label="'播放 ' + fmt(s.start)"
-              >
-                <Icon name="play" />
-              </button>
-              <div>
-                <strong>{{ fmt(s.start) }} — {{ fmt(s.end) }}</strong
-                ><small
-                  >{{ channelName(s.channel_id) }} ·
-                  {{ s.codec.toUpperCase() }} · {{ s.width }} × {{ s.height }} ·
-                  {{ duration(s) }}</small
-                >
-              </div>
-              <div class="copy-tags">
-                <span v-for="loc in s.locations" class="badge neutral">{{
-                  libraryName(loc.library_id)
-                }}</span>
-              </div>
-              <a
-                :href="API + 'media/' + s.locations[0].id + '/original'"
-                class="text-button"
-                >原始文件</a
-              >
-            </div>
-            <p v-if="segments.length > 100" class="muted padded">
-              列表显示最新 100 片，时间轴包含本次查询的全部分片。
-            </p>
-          </section>
         </template>
 
         <template v-else-if="page === 'libraries'">
