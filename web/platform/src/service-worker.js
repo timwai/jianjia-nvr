@@ -2,7 +2,7 @@
 const REVISION = __REVISION__;
 const FILES = __PRECACHE__;
 const SCOPE = new URL(self.registration.scope);
-const CACHE_PREFIX = `jianjia-nvr-shell:${SCOPE.pathname}:`;
+const CACHE_PREFIX = `jianjia-nvr-shell:${encodeURIComponent(SCOPE.pathname)}:`;
 const CACHE_NAME = CACHE_PREFIX + REVISION;
 // Go's FileServer redirects index.html to ./; cache the canonical, unredirected HTML.
 const SHELL = SCOPE.href;

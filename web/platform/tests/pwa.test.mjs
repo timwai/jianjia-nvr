@@ -159,7 +159,7 @@ test("failed updates preserve the previous complete cache and other app scopes",
   const peer = worker(
     built.code,
     built.files,
-    "https://nvr.test/second/platform/",
+    "https://nvr.test/platform/:second/",
     old.storage,
   );
   await peer.lifecycle("install");

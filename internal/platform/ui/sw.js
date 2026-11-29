@@ -1,8 +1,8 @@
 // Replaced with deterministic build contents by pwa-build.mjs.
-const REVISION = "f11fd4adcc89afed9e2f";
+const REVISION = "67be8231983865d727c2";
 const FILES = ["assets/hls.light-COQA7L2n.js","assets/index-BAGWCtDV.css","assets/index-C4WjuELT.js","icons/apple-touch-icon.png","icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png","icons/icon.svg","index.html","manifest.webmanifest"];
 const SCOPE = new URL(self.registration.scope);
-const CACHE_PREFIX = `jianjia-nvr-shell:${SCOPE.pathname}:`;
+const CACHE_PREFIX = `jianjia-nvr-shell:${encodeURIComponent(SCOPE.pathname)}:`;
 const CACHE_NAME = CACHE_PREFIX + REVISION;
 // Go's FileServer redirects index.html to ./; cache the canonical, unredirected HTML.
 const SHELL = SCOPE.href;
