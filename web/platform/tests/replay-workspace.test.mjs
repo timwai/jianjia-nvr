@@ -16,13 +16,22 @@ vm.runInNewContext(transpile(readFileSync(new URL("../src/devices.ts", import.me
 const { descriptor } = parse(readFileSync(new URL("../src/App.vue", import.meta.url), "utf8"));
 const compiled = transpile(compileScript(descriptor, { id: "workspace-test" }).content);
 
-function workspace(request) {
+async function workspace(request, { role = "admin", hash = "#/devices/device-1/recordings?channel=cam-1", onReveal } = {}) {
   const exports = {};
-  const location = { hash: "#recordings", host: "test.invalid" };
+  let fragment = hash;
+  const location = {
+    get hash() { return fragment; },
+    set hash(value) { fragment = value.startsWith("#") ? value : "#" + value; },
+    host: "test.invalid",
+  };
   vm.runInNewContext(compiled, {
     exports, URLSearchParams, Date, location,
     history: { replaceState: (_a, _b, hash) => { location.hash = hash; } },
-    document: { title: "", getElementById: () => null, createElement: () => ({ canPlayType: () => "probably" }) },
+    document: {
+      title: "",
+      getElementById: id => id === "replay-player" ? { scrollIntoView: () => onReveal?.() } : null,
+      createElement: () => ({ canPlayType: () => "probably" }),
+    },
     window: { innerWidth: 1280, scrollTo() {} },
     setTimeout: () => 0, clearTimeout() {}, clearInterval() {},
     require(name) {
@@ -33,7 +42,14 @@ function workspace(request) {
       return {};
     },
   });
-  return exports.default.setup({ user: { id: "test-admin", role: "admin" } }, { expose() {}, emit() {} });
+  const app = exports.default.setup({ user: { id: "test-admin", role } }, { expose() {}, emit() {} });
+  app.data.value = {
+    ...app.data.value,
+    channels: [{ id: "cam-1", device_id: "device-1", name: "测试设备", lens: 1 }],
+  };
+  app.syncRoute();
+  await Vue.nextTick();
+  return app;
 }
 const segment = {
   id: "test-segment", channel_id: "cam-1", codec: "h264",
@@ -44,7 +60,7 @@ const bookmark = { ...segment, id: "test-bookmark", title: "来访", start: "202
 
 test("bookmark date changes finish loading before locating and preserve the marked range", async () => {
   const reads = [], jobs = [];
-  const app = workspace((path, method, body) => {
+  const app = await workspace((path, method, body) => {
     if (path.startsWith("segments?")) return new Promise(resolve => reads.push(resolve));
     if (path === "jobs" && method === "POST") {
       jobs.push(body);
@@ -72,7 +88,7 @@ test("bookmark date changes finish loading before locating and preserve the mark
 
 test("navigation during bookmark loading cannot start an old playback", async () => {
   const reads = [], jobs = [];
-  const app = workspace((path, method, body) => {
+  const app = await workspace((path, method, body) => {
     if (path.startsWith("segments?")) return new Promise(resolve => reads.push(resolve));
     if (path === "jobs" && method === "POST") jobs.push(body);
     return Promise.resolve({});
@@ -93,7 +109,7 @@ test("navigation during bookmark loading cannot start an old playback", async ()
 
 test("changing filters during bookmark job creation cannot restore an old time range", async () => {
   let completeJob;
-  const app = workspace((path, method) => {
+  const app = await workspace((path, method) => {
     if (path.startsWith("segments?")) return Promise.resolve({ segments: [segment], truncated: false });
     if (path === "jobs" && method === "POST") return new Promise(resolve => { completeJob = resolve; });
     return Promise.resolve({});
@@ -111,12 +127,12 @@ test("changing filters during bookmark job creation cannot restore an old time r
   assert.equal(app.activeSegment.value, undefined);
 });
 
-test("selecting a clip from all cameras for export keeps the clip and replay context", async () => {
-  const app = workspace(() => Promise.resolve({ segments: [segment], truncated: false }));
+test("selecting a device clip for export keeps the clip and replay context", async () => {
+  const app = await workspace(() => Promise.resolve({ segments: [segment], truncated: false }));
   app.activeSegment.value = segment;
   app.openExportForActive();
   await Vue.nextTick();
-  assert.equal(app.selectedChannel.value, "");
+  assert.equal(app.selectedChannel.value, "cam-1");
   assert.equal(app.rangeChannel.value, "cam-1");
   assert.equal(app.activeSegment.value.id, segment.id);
   assert.equal(app.replayTab.value, "export");
@@ -126,16 +142,89 @@ test("selecting a clip from all cameras for export keeps the clip and replay con
 
 test("export submission stays in the replay workspace for admins and shows the queued job", async () => {
   const jobs = [];
-  const app = workspace((path, method, body) => {
+  const app = await workspace((path, method, body) => {
     if (path === "jobs" && method === "POST") {
       const job = { id: "export-test", ...body, owner: "test-admin", state: "queued", created: "2026-01-02T01:01:00Z" };
       jobs.push(job);
       return Promise.resolve(job);
     }
-    return Promise.resolve({ channels: [], health: [], policies: [], settings: {}, jobs });
+    return Promise.resolve({ channels: [{ id: "cam-1", device_id: "device-1", name: "测试设备", lens: 1 }], health: [], policies: [], settings: {}, jobs });
   });
   await app.submitJob("export", { channel_id: "cam-1", start: segment.start, end: segment.end });
-  assert.equal(app.page.value, "recordings");
+  assert.equal(app.page.value, "device");
   assert.equal(app.replayTab.value, "export");
   assert.equal(app.exportJobs.value[0].id, "export-test");
+});
+
+test("legacy replay links lead to devices, while member device replay remains available", async () => {
+  for (const role of ["admin", "member", "viewer"]) {
+    const legacy = await workspace(() => Promise.resolve({}), { role, hash: "#recordings" });
+    assert.equal(legacy.page.value, "devices");
+    assert.equal(legacy.isReplayPage.value, false);
+    assert.equal(legacy.tabs.value.some(([id]) => id === "recordings"), false);
+    assert.equal(legacy.mobileTabs.value.some(({ target }) => target === "recordings"), false);
+    legacy.go("live");
+    assert.equal(legacy.mobileTabs.value.find(({ id }) => id === "live").active, true);
+    assert.equal(legacy.mobileTabs.value.find(({ id }) => id === "devices").active, false);
+    const device = await workspace(() => Promise.resolve({}), { role });
+    assert.equal(device.page.value, "device");
+    assert.equal(device.isReplayPage.value, role !== "viewer");
+    assert.equal(device.mobileTabs.value.find(({ id }) => id === "devices").active, true);
+  }
+});
+
+test("canonicalizing the selected lens preserves its loaded index and player", async () => {
+  const reads = [];
+  const app = await workspace((path) => {
+    if (path.startsWith("segments?")) reads.push(path);
+    return Promise.resolve({ segments: [segment], truncated: false });
+  }, { hash: "#/devices/device-1/recordings" });
+  app.loading.value = false;
+  app.segments.value = [segment];
+  app.activeSegment.value = segment;
+  app.replayURL.value = "/existing-replay.mp4";
+  app.deviceChannel("cam-1");
+  await Vue.nextTick();
+  await new Promise(setImmediate);
+  assert.equal(reads.length, 0);
+  assert.equal(app.segments.value[0].id, segment.id);
+  assert.equal(app.replayURL.value, "/existing-replay.mp4");
+});
+
+test("manual playback reveals the player while continuous playback preserves scroll position", async () => {
+  let reveals = 0;
+  const app = await workspace((path, method) => Promise.resolve(
+    path === "jobs" && method === "POST" ? { id: "replay", state: "completed", playback_mode: "native" } : {},
+  ), { onReveal: () => reveals++ });
+  const next = { ...segment, id: "next", start: segment.end, end: "2026-01-02T01:02:00Z" };
+  app.segments.value = [segment, next];
+  await app.playSelectedSegment(segment);
+  await Vue.nextTick();
+  assert.equal(reveals, 1);
+  app.adjacentSegment(1, true);
+  await Vue.nextTick();
+  assert.equal(app.activeSegment.value.id, "next");
+  assert.equal(reveals, 1);
+});
+
+test("changes to another lens keep the authorized current replay; removing it clears playback", async () => {
+  const app = await workspace(() => Promise.resolve({ segments: [], truncated: false }));
+  const another = { id: "cam-2", device_id: "device-1", lens: 2 };
+  app.data.value.channels.push(another);
+  app.applyDeviceSelection();
+  await Vue.nextTick();
+  app.segments.value = [segment];
+  app.activeSegment.value = segment;
+  app.replayURL.value = "/existing-replay.mp4";
+  app.data.value.channels = app.data.value.channels.filter(c => c.id !== "cam-2");
+  app.applyDeviceSelection();
+  await Vue.nextTick();
+  assert.equal(app.segments.value[0].id, segment.id);
+  assert.equal(app.replayURL.value, "/existing-replay.mp4");
+  app.data.value.channels = [another];
+  app.applyDeviceSelection();
+  await Vue.nextTick();
+  assert.equal(app.selectedChannel.value, "cam-2");
+  assert.equal(app.replayURL.value, "");
+  assert.equal(app.activeSegment.value, undefined);
 });

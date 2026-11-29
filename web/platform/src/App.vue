@@ -56,7 +56,6 @@ const allTabs = [
   ["overview", "总览", "overview"],
   ["devices", "设备", "live"],
   ["live", "实时画面", "live"],
-  ["recordings", "录像回放", "recordings"],
   ["libraries", "录像库", "libraries"],
   ["backups", "备份策略", "backups"],
   ["tasks", "任务记录", "archive"],
@@ -66,12 +65,7 @@ const allTabs = [
 const tabs = computed(() =>
   isAdmin.value
     ? allTabs
-    : allTabs.filter(
-        (t) =>
-          t[0] === "devices" ||
-          t[0] === "live" ||
-          (props.user.role === "member" && t[0] === "recordings"),
-      ),
+    : allTabs.filter((t) => t[0] === "devices" || t[0] === "live"),
 );
 const validPages = computed(() =>
   isAdmin.value
@@ -82,6 +76,7 @@ const deviceRoute = ref(parseDeviceRoute(location.hash, props.user.role));
 function routeFromHash() {
   if (deviceRoute.value) return "device";
   const name = location.hash.slice(1);
+  if (name === "recordings") return "devices";
   return validPages.value.includes(name) ? name : tabs.value[0][0];
 }
 const page = ref(routeFromHash());
@@ -177,7 +172,9 @@ const contentPage = computed(() =>
       : "unavailable"
     : page.value,
 );
-const isReplayPage = computed(() => contentPage.value === "recordings");
+const isReplayPage = computed(
+  () => page.value === "device" && contentPage.value === "recordings",
+);
 let deviceSelectionKey = "";
 function applyDeviceSelection() {
   if (!deviceRoute.value) return;
@@ -198,8 +195,12 @@ function applyDeviceSelection() {
     );
   }
   const key = JSON.stringify([
-    deviceRoute.value,
-    activeDevice.value?.channels.map((c) => c.id),
+    deviceRoute.value.deviceId,
+    deviceRoute.value.section,
+    next,
+    deviceRoute.value.section === "live"
+      ? activeDevice.value?.channels.map((c) => c.id)
+      : undefined,
   ]);
   if (key === deviceSelectionKey) return;
   deviceSelectionKey = key;
@@ -333,20 +334,20 @@ const mobileTabs = computed(() => {
         tone: "neutral",
       },
       {
-        id: "live",
+        id: "devices",
         label: "设备",
         icon: "live",
         target: "devices",
-        active: ["devices", "device", "live"].includes(page.value),
+        active: ["devices", "device"].includes(page.value),
         badge: devices.value.length,
         tone: "neutral",
       },
       {
-        id: "recordings",
-        label: "回放",
-        icon: "recordings",
-        target: "recordings",
-        active: page.value === "recordings",
+        id: "live",
+        label: "实时",
+        icon: "eye",
+        target: "live",
+        active: page.value === "live",
         badge: 0,
         tone: "neutral",
       },
@@ -370,38 +371,35 @@ const mobileTabs = computed(() => {
       },
     ];
   }
-  const items = [
+  return [
     {
-      id: "live",
+      id: "devices",
       label: "设备",
       icon: "live",
       target: "devices",
-      active: ["devices", "device", "live"].includes(page.value),
+      active: ["devices", "device"].includes(page.value),
       badge: devices.value.length,
       tone: "neutral",
     },
-  ];
-  if (props.user.role === "member") {
-    items.push({
-      id: "recordings",
-      label: "回放",
-      icon: "recordings",
-      target: "recordings",
-      active: page.value === "recordings",
+    {
+      id: "live",
+      label: "实时",
+      icon: "eye",
+      target: "live",
+      active: page.value === "live",
       badge: 0,
       tone: "neutral",
-    });
-  }
-  items.push({
-    id: "me",
-    label: "我的",
-    icon: "user",
-    target: "me",
-    active: page.value === "me",
-    badge: 0,
-    tone: "neutral",
-  });
-  return items;
+    },
+    {
+      id: "me",
+      label: "我的",
+      icon: "user",
+      target: "me",
+      active: page.value === "me",
+      badge: 0,
+      tone: "neutral",
+    },
+  ];
 });
 async function triggerInstall() {
   try {
@@ -909,6 +907,15 @@ async function playSegment(s: Item, seek = 0, mode?: "native" | "compatible") {
       e instanceof Error ? e.message : "回放请求失败，请重试";
   }
 }
+function playSelectedSegment(s: Item, seek = 0) {
+  const pending = playSegment(s, seek);
+  const sequence = replayRequest;
+  nextTick(() => {
+    if (!disposed && isReplayPage.value && sequence === replayRequest)
+      document.getElementById("replay-player")?.scrollIntoView({ block: "start" });
+  });
+  return pending;
+}
 function pollReplay(sequence: number, id: string) {
   if (!replayPending.value || sequence !== replayRequest || disposed) return;
   replayTimer = setTimeout(async () => {
@@ -1032,7 +1039,7 @@ async function locate() {
     notice.value = "此时间没有已索引的录像，请选择绿色覆盖的时段。";
     return;
   }
-  await playSegment(s, (time - +new Date(s.start)) / 1000);
+  await playSelectedSegment(s, (time - +new Date(s.start)) / 1000);
 }
 async function saveBookmark() {
   await act("bookmark", async () => {
@@ -1954,25 +1961,6 @@ onBeforeUnmount(() => {
         <template v-else-if="isReplayPage">
           <div class="panel replay-toolbar">
             <div class="replay-toolbar-main">
-              <div v-if="page !== 'device' || viewChannels.length > 1" class="replay-field">
-                <select
-                  aria-label="选择摄像头"
-                  :value="selectedChannel"
-                  @change="
-                    page === 'device'
-                      ? deviceChannel(
-                          ($event.target as HTMLSelectElement).value,
-                        )
-                      : (selectedChannel = ($event.target as HTMLSelectElement)
-                          .value)
-                  "
-                >
-                  <option v-if="page !== 'device'" value="">全部摄像头</option>
-                  <option v-for="c in viewChannels" :key="c.id" :value="c.id">
-                    {{ c.name }}
-                  </option>
-                </select>
-              </div>
               <div class="replay-date-group" role="group" aria-label="选择录像日期">
                 <button
                   class="icon-button"
@@ -2055,7 +2043,7 @@ onBeforeUnmount(() => {
 
           <div class="replay-workspace">
             <div class="replay-stage-col">
-              <section class="panel replay-player-card">
+              <section id="replay-player" class="panel replay-player-card">
                 <div class="replay-screen">
                   <video
                     v-if="replayURL"
@@ -2071,7 +2059,7 @@ onBeforeUnmount(() => {
                     @ended="adjacentSegment(1, true)"
                   ></video>
                   <div v-else class="replay-placeholder">
-                    <span class="large-clock"><Icon name="recordings" /></span>
+                    <span v-if="!activeSegment" class="large-clock"><Icon name="recordings" /></span>
                     <strong>{{
                       replayStatus ||
                       (segments.length
@@ -2225,7 +2213,7 @@ onBeforeUnmount(() => {
                         :key="s.id"
                         :style="barStyle(s)"
                         :class="{ active: activeSegment?.id === s.id }"
-                        @click="playSegment(s)"
+                        @click="playSelectedSegment(s)"
                         :aria-label="c.name + ' ' + fmt(s.start) + ' 录像'"
                         :title="fmt(s.start) + ' · ' + duration(s)"
                       ></button>
@@ -2300,7 +2288,7 @@ onBeforeUnmount(() => {
                         <button
                           class="segment-play"
                           :disabled="!!busy"
-                          @click="playSegment(s)"
+                          @click="playSelectedSegment(s)"
                           :aria-label="'播放 ' + fmt(s.start)"
                         >
                           <Icon name="play" />
@@ -2308,7 +2296,7 @@ onBeforeUnmount(() => {
                         <button
                           class="replay-seg-main"
                           :disabled="!!busy"
-                          @click="playSegment(s)"
+                          @click="playSelectedSegment(s)"
                         >
                           <strong>{{ fmt(s.start) }} — {{ fmt(s.end) }}</strong>
                           <small
