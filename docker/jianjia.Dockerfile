@@ -7,9 +7,8 @@ FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS web
 WORKDIR /src/web/platform
 COPY web/platform/package.json web/platform/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
-COPY web/platform/index.html web/platform/tsconfig.json web/platform/vite.config.ts ./
-COPY web/platform/src ./src
-RUN npm run build
+COPY web/platform/ ./
+RUN npm test && npm run build
 
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
 ARG TARGETOS
