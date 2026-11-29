@@ -357,6 +357,8 @@ func (s *Server) scheduleBackups() {
 	}
 }
 func (s *Server) releaseNotifications() {
+	s.alertMu.Lock()
+	defer s.alertMu.Unlock()
 	notes, _ := readAll[Notification](s.store, "notifications")
 	now := time.Now().UTC()
 	sort.Slice(notes, func(i, j int) bool { return notes[i].Created.After(notes[j].Created) })
