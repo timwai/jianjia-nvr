@@ -1,5 +1,5 @@
 // Replaced with deterministic build contents by pwa-build.mjs.
-const REVISION = "520d7b2d4fb181b445f7";
+const REVISION = "f11fd4adcc89afed9e2f";
 const FILES = ["assets/hls.light-COQA7L2n.js","assets/index-BAGWCtDV.css","assets/index-C4WjuELT.js","icons/apple-touch-icon.png","icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png","icons/icon.svg","index.html","manifest.webmanifest"];
 const SCOPE = new URL(self.registration.scope);
 const CACHE_PREFIX = `jianjia-nvr-shell:${SCOPE.pathname}:`;

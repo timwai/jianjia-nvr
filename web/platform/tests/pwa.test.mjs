@@ -207,6 +207,30 @@ test("new online HTML does not overwrite the old atomic offline shell", async (t
   );
 });
 
+test("worker-only updates get an isolated revision and cannot erase the active cache on failure", async (t) => {
+  const built = build(t);
+  const current = worker(built.code, built.files);
+  await current.lifecycle("install");
+  const template = readFileSync(
+    new URL("../src/service-worker.js", import.meta.url),
+    "utf8",
+  );
+  generateServiceWorker(built.dir, template + "\n// Worker-only update\n");
+  const nextCode = readFileSync(join(built.dir, "sw.js"), "utf8");
+  const revision = (code) => code.match(/const REVISION = (.*);/)[1];
+  assert.notEqual(revision(nextCode), revision(built.code));
+  const missing = new Map(built.files);
+  missing.delete("assets/main-v1.css");
+  const next = worker(nextCode, missing, undefined, current.storage);
+  await assert.rejects(next.lifecycle("install"), /missing precache/);
+  assert.equal(current.storage.size, 1);
+  current.setOnline(false);
+  assert.equal(
+    await (await current.fetch()).text(),
+    built.files.get("index.html"),
+  );
+});
+
 function pwa({ secure = true, ready = "complete", ipad = false } = {}) {
   const listeners = new Map();
   const registrations = [];
