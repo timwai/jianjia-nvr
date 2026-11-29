@@ -168,7 +168,7 @@ func (s *Server) accountGuard(w http.ResponseWriter, r *http.Request) bool {
 	}
 	// The application shell and fixed static modules are needed before login.
 	if !strings.Contains(path, "/api/") {
-		if (r.Method == "GET" || r.Method == "HEAD") && (strings.Contains(path, "/platform/") || strings.HasSuffix(path, "/video-rtc.js") || strings.HasSuffix(path, "/video-stream.js")) {
+		if (r.Method == "GET" || r.Method == "HEAD") && (api.IsApplicationEntry(path) || strings.Contains(path, "/platform/") || strings.HasSuffix(path, "/video-rtc.js") || strings.HasSuffix(path, "/video-stream.js")) {
 			return true
 		}
 	}

@@ -4,9 +4,9 @@ The HTTP API is the main part for interacting with the application. Default addr
 
 The HTTP API is described in [OpenAPI](../../website/api/openapi.yaml) format. It can be explored in [interactive viewer](https://go2rtc.org/api/). WebSocket API described [here](ws/README.md).
 
-The project's static HTML and JS files are located in the [www](../../www/README.md) folder. An external developer can use them as a basis for integrating go2rtc into their project or for developing a custom web interface for go2rtc.
+The Jianjia interface lives in `web/platform` and is embedded from `internal/platform/ui`. The [www](../../www/README.md) folder only contains browser media modules. Upstream management HTML pages have been removed.
 
-The contents of `www` folder are built into go2rtc when building, but you can use configuration to specify an external folder as the source of static files.
+The application root redirects to `/platform/`. `static_dir` can override the media modules, but does not replace the application or expose arbitrary files.
 
 ## Configuration
 
@@ -15,7 +15,7 @@ The contents of `www` folder are built into go2rtc when building, but you can us
 - you can disable HTTP API with `listen: ""` and use, for example, only RTSP client/server protocol
 - you can enable HTTP API only on localhost with `listen: "127.0.0.1:1984"` setting
 - you can change the API `base_path` and host go2rtc on your main app webserver suburl
-- all files from `static_dir` hosted on root path: `/`
+- the media modules `video-rtc.js` and `video-stream.js` can be loaded from `static_dir`
 - you can use raw TLS cert/key content or path to files
 
 ```yaml
