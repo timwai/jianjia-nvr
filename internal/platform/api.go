@@ -14,6 +14,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		p = p[i+len("/api/platform/"):]
 	}
 	parts := strings.Split(strings.Trim(p, "/"), "/")
+	if s.alertCleanupAPI(w, r, parts) {
+		return
+	}
 	if len(parts) == 3 && parts[0] == "channels" && parts[2] == "privacy" {
 		s.cameraPrivacyAPI(w, r, parts[1])
 		return
@@ -39,6 +42,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "PUT" && len(parts) == 2 && parts[0] == "notifications" {
+		s.alertMu.Lock()
+		defer s.alertMu.Unlock()
 		var n Notification
 		if s.store.get("notifications", parts[1], &n) != nil {
 			bad(w, 404, "通知不存在")
@@ -69,10 +74,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 				libs[i].Identity = ""
 			}
 			policies, _ := readAll[Policy](s.store, "policies")
+			s.alertMu.Lock()
 			alerts, _ := readAll[Alert](s.store, "alerts")
+			notes, _ := readAll[Notification](s.store, "notifications")
+			s.alertMu.Unlock()
 			jobs, _ := readAll[Job](s.store, "jobs")
 			backups, _ := readAll[BackupPolicy](s.store, "backup_policies")
-			notes, _ := readAll[Notification](s.store, "notifications")
 			marks, _ := readAll[Bookmark](s.store, "bookmarks")
 			for i := range jobs {
 				jobs[i] = s.publicJob(jobs[i])

@@ -510,6 +510,9 @@ const badgeTone = (s?: string) => {
 const activeAlerts = computed(() =>
   data.value.alerts.filter((a: Item) => a.state === "active"),
 );
+const recoveredAlerts = computed(() =>
+  data.value.alerts.filter((a: Item) => a.state === "recovered"),
+);
 const visibleAlerts = computed(() =>
   data.value.alerts
     .filter(
@@ -518,6 +521,20 @@ const visibleAlerts = computed(() =>
     )
     .sort((a: Item, b: Item) => +new Date(b.last) - +new Date(a.last)),
 );
+const visibleNotifications = computed(() =>
+  [...data.value.notifications]
+    .filter((n: Item) => ["ready", "read"].includes(n.state))
+    .sort((a: Item, b: Item) => +new Date(b.created) - +new Date(a.created))
+    .slice(0, 10),
+);
+async function clearAlertRecords(path: string) {
+  await act("alert-cleanup", async () => {
+    const result = await api(path, "DELETE");
+    notice.value = path === "notifications"
+      ? `已清除 ${result.notifications_deleted} 条通知`
+      : `已清除 ${result.deleted} 条告警及 ${result.notifications_deleted} 条关联通知`;
+  });
+}
 const jobNames: Item = {
   ingest: "分片归档",
   copy: "录像备份",
@@ -2742,11 +2759,29 @@ onBeforeUnmount(() => {
             <Icon name="close" />
           </button>
         </div>
+        <div v-if="isAdmin" class="alert-cleanup-actions">
+          <ConfirmAction
+            label="清理已恢复"
+            title="清理已恢复的告警？"
+            message="将永久清除所有已恢复的告警及关联通知，正在发生的异常和其他提示会保留。"
+            :disabled="!!busy || !recoveredAlerts.length"
+            @confirm="clearAlertRecords('alerts?state=recovered')"
+          />
+          <ConfirmAction
+            label="清空告警"
+            title="清空全部告警记录？"
+            message="将永久清除所有告警及通知记录，包括正在发生的异常记录。检测会继续，仍未恢复的异常将在后续检测中重新告警。"
+            :disabled="!!busy || !data.alerts.length"
+            @confirm="clearAlertRecords('alerts')"
+          />
+        </div>
+        <p v-if="notice" class="message success" role="status">{{ notice }}</p>
+        <p v-if="error" class="message error" role="alert">{{ error }}</p>
         <label class="checkbox-label"
           ><input
             type="checkbox"
             v-model="showRecovered"
-          />显示已恢复的记录</label
+          />显示已恢复的记录（{{ recoveredAlerts.length }}）</label
         >
         <div v-if="!visibleAlerts.length" class="empty">
           <span class="check-circle"><Icon name="check" /></span
@@ -2791,16 +2826,31 @@ onBeforeUnmount(() => {
             >
               静默 1 小时
             </button>
+            <ConfirmAction
+              v-if="isAdmin"
+              label="清除记录"
+              title="清除这条告警？"
+              :message="a.state === 'active'
+                ? '将永久清除这条告警及关联通知。异常仍未恢复时，会在后续检测中重新告警。'
+                : '将永久清除这条告警及关联通知。'"
+              :disabled="!!busy"
+              @confirm="clearAlertRecords('alerts/' + a.id)"
+            />
           </div>
         </article>
-        <h3 style="margin-top: 28px">最近通知</h3>
+        <div class="section-heading alert-notifications-heading">
+          <h3>最近通知</h3>
+          <ConfirmAction
+            v-if="isAdmin"
+            label="清空通知"
+            title="清空全部通知记录？"
+            message="将永久清除所有通知，包括静默期间暂缓显示的通知。告警记录会保留，后续的新通知正常产生。"
+            :disabled="!!busy || !data.notifications.length"
+            @confirm="clearAlertRecords('notifications')"
+          />
+        </div>
         <div
-          v-for="n in [...data.notifications]
-            .filter((n: Item) => ['ready', 'read'].includes(n.state))
-            .sort(
-              (a: Item, b: Item) => +new Date(b.created) - +new Date(a.created),
-            )
-            .slice(0, 10)"
+          v-for="n in visibleNotifications"
           :key="n.id"
           class="list-row"
         >
@@ -2826,7 +2876,8 @@ onBeforeUnmount(() => {
             标为已读
           </button>
         </div>
-        <p class="footnote">通知保存在本站。确认处理不会将异常标记为恢复。</p>
+        <p v-if="!visibleNotifications.length" class="muted">暂无可显示的通知</p>
+        <p class="footnote">确认处理和清除记录不会将异常标记为恢复，仍未恢复的异常会重新告警。</p>
       </aside>
     </div>
   </div>

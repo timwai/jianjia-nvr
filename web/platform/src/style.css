@@ -1232,6 +1232,20 @@ hr {
   font-size: 0.8125rem;
   margin: 20px 0;
 }
+.alert-cleanup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
+}
+.alert-notifications-heading {
+  margin-top: 28px;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.alert-notifications-heading h3 {
+  margin: 0;
+}
 .alert-item {
   border: 1px solid var(--jj-border);
   padding: 20px;
@@ -1249,6 +1263,7 @@ hr {
 }
 .alert-item .card-actions {
   margin-top: 16px;
+  flex-wrap: wrap;
 }
 .visually-hidden {
   position: absolute;
