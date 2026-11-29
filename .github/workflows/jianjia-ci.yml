@@ -38,6 +38,8 @@ jobs:
           npm --prefix web/platform test
           npm --prefix web/platform run build
           git diff --exit-code -- internal/platform/ui
+      - name: Verify frontend container build
+        run: docker build --target web --file docker/jianjia.Dockerfile .
       - name: Start isolated S3 service
         run: |
           docker run -d --name jianjia-ci-s3 \
