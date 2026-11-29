@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { request } from "./api";
 import ConfirmAction from "./ConfirmAction.vue";
 import DevicePrivacy from "./DevicePrivacy.vue";
+import { deviceHash, groupDevices } from "./devices";
 type Item = Record<string, any>;
 const props = defineProps<{ channels: Item[] }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -11,23 +12,7 @@ const editing = ref(""),
   busy = ref(false),
   error = ref(""),
   notice = ref("");
-const devices = computed(() => {
-  const out: Item[] = [];
-  for (const c of props.channels) {
-    let d = out.find((d) => d.id === c.device_id);
-    if (!d) {
-      d = {
-        id: c.device_id,
-        name: c.name.replace(/ · 镜头 [12]$/, ""),
-        model: c.model,
-        channels: [],
-      };
-      out.push(d);
-    }
-    d.channels.push(c);
-  }
-  return out;
-});
+const devices = computed(() => groupDevices(props.channels));
 async function update(id: string, remove = false) {
   busy.value = true;
   error.value = "";
@@ -75,6 +60,7 @@ async function update(id: string, remove = false) {
           >
         </div>
         <div class="row-actions">
+          <a class="button-link" :href="deviceHash(d.id)">设备详情</a>
           <button
             :disabled="busy"
             @click="

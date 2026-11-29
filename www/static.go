@@ -2,7 +2,5 @@ package www
 
 import "embed"
 
-//go:embed *.html
-//go:embed *.js
-//go:embed *.json
+//go:embed video-rtc.js video-stream.js
 var Static embed.FS

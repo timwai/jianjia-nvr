@@ -10,6 +10,15 @@ import {
 } from "vue";
 import Player from "./Player.vue";
 import CameraControls from "./CameraControls.vue";
+import DeviceHeader from "./DeviceHeader.vue";
+import DeviceOperations from "./DeviceOperations.vue";
+import {
+  deviceHash,
+  groupDevices,
+  parseDeviceRoute,
+  selectDeviceChannel,
+  type DeviceSection,
+} from "./devices";
 import Accounts from "./Accounts.vue";
 import ThemeButton from "./ThemeButton.vue";
 import Icon from "./Icon.vue";
@@ -44,6 +53,7 @@ const roleLabel = computed(() =>
 type Item = Record<string, any>;
 const allTabs = [
   ["overview", "总览", "overview"],
+  ["devices", "设备", "live"],
   ["live", "实时画面", "live"],
   ["recordings", "录像回放", "recordings"],
   ["libraries", "录像库", "libraries"],
@@ -57,6 +67,7 @@ const tabs = computed(() =>
     ? allTabs
     : allTabs.filter(
         (t) =>
+          t[0] === "devices" ||
           t[0] === "live" ||
           (props.user.role === "member" && t[0] === "recordings"),
       ),
@@ -66,7 +77,9 @@ const validPages = computed(() =>
     ? tabs.value.map((t) => t[0])
     : [...tabs.value.map((t) => t[0]), "me"],
 );
+const deviceRoute = ref(parseDeviceRoute(location.hash, props.user.role));
 function routeFromHash() {
+  if (deviceRoute.value) return "device";
   const name = location.hash.slice(1);
   return validPages.value.includes(name) ? name : tabs.value[0][0];
 }
@@ -83,11 +96,26 @@ watch(
   { immediate: true },
 );
 function syncRoute() {
+  error.value = "";
+  notice.value = "";
+  deviceRoute.value = parseDeviceRoute(location.hash, props.user.role);
   page.value = routeFromHash();
+  if (deviceRoute.value) {
+    applyDeviceSelection();
+    const canonical = deviceHash(
+      deviceRoute.value.deviceId,
+      deviceRoute.value.section,
+      deviceRoute.value.channelId,
+    );
+    if (location.hash !== canonical) history.replaceState(null, "", canonical);
+    return;
+  }
+  deviceSelectionKey = "";
   if (location.hash.slice(1) !== page.value)
     history.replaceState(null, "", "#" + page.value);
 }
 const titles: Item = {
+  devices: ["我的设备", "按设备查看实时画面、历史录像和控制功能。"],
   overview: ["运行总览", "查看摄像头、录像和备份的实际状态。"],
   live: ["实时画面", "选择画面开始观看，可同时查看双镜头。"],
   recordings: ["录像回放", "时间轴合并所有录像库中的副本。"],
@@ -106,11 +134,12 @@ const isMeGroup = computed(
     (isAdmin.value && ["settings", "accounts"].includes(page.value)) ||
     page.value === "me",
 );
-const currentTabLabel = computed(
-  () =>
-    tabs.value.find((t) => t[0] === page.value)?.[1] ||
-    titles[page.value]?.[0] ||
-    "见家",
+const currentTabLabel = computed(() =>
+  deviceRoute.value && activeDevice.value
+    ? activeDevice.value.name
+    : tabs.value.find((t) => t[0] === page.value)?.[1] ||
+      titles[page.value]?.[0] ||
+      "见家",
 );
 const data = ref<Item>({
   channels: [],
@@ -124,6 +153,74 @@ const data = ref<Item>({
   notifications: [],
   bookmarks: [],
 });
+const devices = computed(() => groupDevices(data.value.channels));
+const activeDevice = computed(() =>
+  devices.value.find((d) => d.id === deviceRoute.value?.deviceId),
+);
+const viewChannels = computed(() =>
+  page.value === "device"
+    ? activeDevice.value?.channels || []
+    : data.value.channels,
+);
+const contentPage = computed(() =>
+  page.value === "device"
+    ? activeDevice.value
+      ? deviceRoute.value?.section
+      : "unavailable"
+    : page.value,
+);
+const isReplayPage = computed(() => contentPage.value === "recordings");
+let deviceSelectionKey = "";
+function applyDeviceSelection() {
+  if (!deviceRoute.value) return;
+  const next = selectDeviceChannel(
+    activeDevice.value,
+    deviceRoute.value.channelId,
+  );
+  if (
+    next &&
+    deviceRoute.value.channelId &&
+    deviceRoute.value.channelId !== next
+  ) {
+    deviceRoute.value = { ...deviceRoute.value, channelId: next };
+    history.replaceState(
+      null,
+      "",
+      deviceHash(deviceRoute.value.deviceId, deviceRoute.value.section, next),
+    );
+  }
+  const key = JSON.stringify([
+    deviceRoute.value,
+    activeDevice.value?.channels.map((c) => c.id),
+  ]);
+  if (key === deviceSelectionKey) return;
+  deviceSelectionKey = key;
+  resetReplay();
+  if (selectedChannel.value !== next) {
+    selectedChannel.value = next;
+  }
+  if (deviceRoute.value.section === "live") {
+    watching.value = activeDevice.value?.channels.map((c) => c.id) || [];
+  }
+}
+function openDevice(
+  deviceId: string,
+  section: DeviceSection = "live",
+  channelId = "",
+) {
+  location.hash = deviceHash(deviceId, section, channelId).slice(1);
+  syncRoute();
+  window.scrollTo({ top: 0 });
+  error.value = "";
+  notice.value = "";
+}
+function deviceChannel(id: string) {
+  if (deviceRoute.value)
+    openDevice(deviceRoute.value.deviceId, deviceRoute.value.section, id);
+}
+function backToDevices() {
+  go("devices");
+}
 const loading = ref(true),
   connected = ref(false),
   error = ref(""),
@@ -198,6 +295,12 @@ async function act(key: string, fn: () => Promise<void>) {
 }
 function go(value: string) {
   if (!validPages.value.includes(value)) return;
+  deviceSelectionKey = "";
+  if (deviceRoute.value) {
+    resetReplay();
+    watching.value = [];
+  }
+  deviceRoute.value = null;
   page.value = value;
   location.hash = value;
   window.scrollTo({ top: 0 });
@@ -223,11 +326,11 @@ const mobileTabs = computed(() => {
       },
       {
         id: "live",
-        label: "实时",
+        label: "设备",
         icon: "live",
-        target: "live",
-        active: page.value === "live",
-        badge: data.value.channels.length,
+        target: "devices",
+        active: ["devices", "device", "live"].includes(page.value),
+        badge: devices.value.length,
         tone: "neutral",
       },
       {
@@ -262,11 +365,11 @@ const mobileTabs = computed(() => {
   const items = [
     {
       id: "live",
-      label: "实时",
+      label: "设备",
       icon: "live",
-      target: "live",
-      active: page.value === "live",
-      badge: data.value.channels.length,
+      target: "devices",
+      active: ["devices", "device", "live"].includes(page.value),
+      badge: devices.value.length,
       tone: "neutral",
     },
   ];
@@ -439,13 +542,13 @@ const exportJobs = computed(() =>
     .slice(0, 6),
 );
 const activeWatching = computed(() => {
-  const ids = new Set(data.value.channels.map((c: Item) => c.id));
+  const ids = new Set(viewChannels.value.map((c: Item) => c.id));
   return watching.value.filter((id) => ids.has(id));
 });
 const allWatching = computed(
   () =>
-    data.value.channels.length > 0 &&
-    data.value.channels.every((c: Item) => watching.value.includes(c.id)),
+    viewChannels.value.length > 0 &&
+    viewChannels.value.every((c: Item) => watching.value.includes(c.id)),
 );
 const deviceCount = computed(
   () => new Set(data.value.channels.map((c: Item) => c.device_id)).size,
@@ -464,8 +567,8 @@ const usedBytes = computed(() =>
 );
 const filteredChannels = computed(() =>
   selectedChannel.value
-    ? data.value.channels.filter((c: Item) => c.id === selectedChannel.value)
-    : data.value.channels,
+    ? viewChannels.value.filter((c: Item) => c.id === selectedChannel.value)
+    : viewChannels.value,
 );
 const dayStart = computed(() => new Date(selectedDay.value + "T00:00:00"));
 const dayEnd = computed(() => {
@@ -518,7 +621,8 @@ async function refresh() {
       Object.assign(settings, v.settings);
       settingsLoaded = true;
     }
-    if (!selectionInitialized && v.channels.length) {
+    if (deviceRoute.value) applyDeviceSelection();
+    else if (!selectionInitialized && v.channels.length) {
       selectedChannel.value = v.channels[0].id;
       selectionInitialized = true;
     }
@@ -536,7 +640,11 @@ async function refresh() {
   }
 }
 async function loadSegments() {
-  if (props.user.role === "viewer") return;
+  if (
+    props.user.role === "viewer" ||
+    (page.value === "device" && !activeDevice.value)
+  )
+    return;
   const request = ++segmentRequest;
   try {
     const params = new URLSearchParams({
@@ -554,22 +662,26 @@ async function loadSegments() {
     error.value = e instanceof Error ? e.message : "录像读取失败";
   }
 }
-watch([selectedDay, selectedChannel, selectedLibrary], () => {
-  if (!loading.value && page.value === "recordings") loadSegments();
-});
-watch(page, (p) => {
-  if (p === "recordings") loadSegments();
-});
+watch(
+  [
+    selectedDay,
+    selectedChannel,
+    selectedLibrary,
+    isReplayPage,
+    () => deviceRoute.value?.deviceId,
+  ],
+  () => {
+    resetReplay();
+    if (!loading.value && isReplayPage.value) loadSegments();
+  },
+);
 function toggleWatch(id: string) {
   watching.value = watching.value.includes(id)
     ? watching.value.filter((v) => v !== id)
     : [...watching.value, id];
 }
 function watchDevice(deviceID: string) {
-  watching.value = data.value.channels
-    .filter((c: Item) => c.device_id === deviceID)
-    .map((c: Item) => c.id);
-  go("live");
+  openDevice(deviceID);
 }
 async function savePolicy(c: Item, changes: Item) {
   await act("policy-" + c.id, async () => {
@@ -580,6 +692,22 @@ async function savePolicy(c: Item, changes: Item) {
     });
     notice.value = changes.enabled === false ? "录像已暂停" : "录像策略已保存";
   });
+}
+function resetReplay() {
+  segmentRequest++;
+  replayRequest++;
+  playerSequence++;
+  clearTimeout(replayTimer);
+  hls?.destroy();
+  hls = undefined;
+  replayURL.value = "";
+  replayJob.value = "";
+  replayStatus.value = "";
+  replayPending.value = false;
+  activeSegment.value = undefined;
+  segments.value = [];
+  rangeStart.value = rangeEnd.value = "";
+  prefetched = "";
 }
 function nativePlayback(s: Item) {
   const codec = {
@@ -609,11 +737,7 @@ function updateReplay(j: Item) {
       (j.playback_mode === "stream" ? "/hls/index.m3u8" : "/file");
     replayPending.value = false;
     replayStatus.value = "";
-    if (
-      alreadyPlaying &&
-      j.state === "completed" &&
-      page.value === "recordings"
-    )
+    if (alreadyPlaying && j.state === "completed" && isReplayPage.value)
       prefetchNext();
   } else if (["failed", "interrupted", "expired"].includes(j.state)) {
     if (
@@ -721,11 +845,11 @@ function replayError(event: Event) {
     replayURL.value = "";
   }
 }
-watch([replayURL, page], async ([url, currentPage]) => {
+watch([replayURL, isReplayPage], async ([url, currentPage]) => {
   const sequence = ++playerSequence;
   hls?.destroy();
   hls = undefined;
-  if (!url || currentPage !== "recordings") return;
+  if (!url || !currentPage) return;
   await nextTick();
   const video = replayVideo.value;
   if (!video || sequence !== playerSequence || disposed) return;
@@ -937,18 +1061,30 @@ function keydown(e: KeyboardEvent) {
     alertOpen.value = false;
   }
 }
+watch(
+  [page, () => activeDevice.value?.name],
+  () => {
+    document.title =
+      page.value === "device"
+        ? (activeDevice.value?.name || "设备不可用") + " · 见家 NVR"
+        : "见家 NVR · " + (titles[page.value]?.[0] || "我的设备");
+  },
+  { immediate: true },
+);
 onMounted(async () => {
   syncRoute();
   window.addEventListener("keydown", keydown);
   window.addEventListener("hashchange", syncRoute);
   await refresh();
   if (disposed) return;
+  if (isReplayPage.value) loadSegments();
   timer = setInterval(async () => {
     await refresh();
-    if (page.value === "recordings" && ++refreshCount % 3 === 0) loadSegments();
+    if (isReplayPage.value && ++refreshCount % 3 === 0) loadSegments();
   }, 3000);
 });
 onBeforeUnmount(() => {
+  document.title = "见家 NVR · 小米摄像头";
   disposed = true;
   replayRequest++;
   playerSequence++;
@@ -964,7 +1100,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="app">
     <aside class="sidebar">
-      <a class="brand" href="#overview" @click.prevent="go('overview')"
+      <a
+        class="brand"
+        :href="isAdmin ? '#overview' : '#devices'"
+        @click.prevent="go(isAdmin ? 'overview' : 'devices')"
         ><span class="brand-symbol">见</span
         ><span>见家<small>让时间留下来</small></span></a
       >
@@ -973,7 +1112,10 @@ onBeforeUnmount(() => {
         <button
           v-for="t in tabs"
           :key="t[0]"
-          :class="{ selected: page === t[0] }"
+          :class="{
+            selected:
+              page === t[0] || (page === 'device' && t[0] === 'devices'),
+          }"
           @click="go(t[0])"
         >
           <Icon :name="t[2]" class="nav-icon" />{{ t[1]
@@ -1184,7 +1326,7 @@ onBeforeUnmount(() => {
             {{ sub[1] }}
           </button>
         </div>
-        <div class="page-heading">
+        <div v-if="page !== 'device'" class="page-heading">
           <div>
             <div class="eyebrow">
               JIANJIA ·
@@ -1228,10 +1370,94 @@ onBeforeUnmount(() => {
               : "与本地服务的连接已中断，显示的是最后一次成功获取的状态。"
           }}
         </div>
+        <DeviceHeader
+          v-if="page === 'device' && activeDevice && deviceRoute"
+          :device="activeDevice"
+          :route="deviceRoute"
+          :role="user.role"
+          :channel="selectedChannel"
+          :health="data.health"
+          @back="backToDevices"
+          @channel="deviceChannel"
+        />
         <div v-if="loading" class="empty panel">
           正在读取本地设备与录像信息…
         </div>
 
+        <template v-else-if="contentPage === 'unavailable'">
+          <section class="panel empty">
+            <h2>设备不存在或无访问权限</h2>
+            <p>设备可能已移除，或管理员调整了你的通道权限。</p>
+            <button @click="backToDevices">返回设备列表</button>
+          </section>
+        </template>
+        <template
+          v-else-if="
+            page === 'device' &&
+            activeDevice &&
+            ['controls', 'settings'].includes(contentPage || '') &&
+            isAdmin
+          "
+        >
+          <DeviceOperations
+            :device="activeDevice"
+            :channel="selectedChannel"
+            :section="contentPage || ''"
+            :policies="data.policies"
+            :health="data.health"
+            :libraries="data.libraries"
+            :busy="!!busy"
+            @save="savePolicy"
+          />
+        </template>
+        <template v-else-if="page === 'devices'">
+          <div v-if="!devices.length" class="panel empty">
+            <h2>还没有可访问的设备</h2>
+            <p>
+              {{
+                isAdmin
+                  ? "从小米账号导入摄像头后，即可查看设备。"
+                  : "请联系管理员接入并分配设备。"
+              }}
+            </p>
+            <button v-if="isAdmin" @click="go('accounts')">导入设备</button>
+          </div>
+          <section v-else class="device-grid">
+            <article v-for="d in devices" :key="d.id" class="panel device-card">
+              <a
+                :href="deviceHash(d.id)"
+                class="device-card-preview"
+                :aria-label="'打开设备 ' + d.name"
+                ><Icon name="live" /><span
+                  >{{ d.channels.length }} 个镜头</span
+                ></a
+              >
+              <div class="device-card-info">
+                <a :href="deviceHash(d.id)"
+                  ><h2>{{ d.name }}</h2></a
+                >
+                <p class="muted">{{ d.model }}</p>
+                <div class="device-channel-states">
+                  <span
+                    v-for="c in d.channels"
+                    :key="c.id"
+                    :class="['badge', badgeTone(health(c.id).state)]"
+                    >{{ d.channels.length > 1 ? "镜头 " + c.lens + " · " : ""
+                    }}{{ label(health(c.id).state) }}</span
+                  >
+                </div>
+              </div>
+              <nav class="device-card-actions" :aria-label="d.name + ' 功能'">
+                <a :href="deviceHash(d.id)">实时</a
+                ><a
+                  v-if="user.role !== 'viewer'"
+                  :href="deviceHash(d.id, 'recordings')"
+                  >回放</a
+                ><a v-if="isAdmin" :href="deviceHash(d.id, 'controls')">控制</a>
+              </nav>
+            </article>
+          </section>
+        </template>
         <template v-else-if="page === 'overview'">
           <section class="stat-grid" aria-label="运行概况">
             <article class="stat">
@@ -1320,10 +1546,7 @@ onBeforeUnmount(() => {
                 }}</span
                 ><button
                   class="text-button"
-                  @click="
-                    selectedChannel = c.id;
-                    go('recordings');
-                  "
+                  @click="openDevice(c.device_id || c.id, 'recordings', c.id)"
                 >
                   回放
                 </button>
@@ -1379,7 +1602,7 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
-        <template v-else-if="page === 'live'">
+        <template v-else-if="contentPage === 'live'">
           <div class="live-toolbar panel">
             <div class="live-toolbar-left">
               <div class="layout-switch" role="group" aria-label="画面布局">
@@ -1401,7 +1624,7 @@ onBeforeUnmount(() => {
               </div>
               <span class="muted"
                 >已打开 {{ activeWatching.length }} /
-                {{ data.channels.length }} · 默认静音</span
+                {{ viewChannels.length }} · 默认静音</span
               >
             </div>
             <div class="live-toolbar-actions">
@@ -1410,14 +1633,14 @@ onBeforeUnmount(() => {
               </button>
               <button
                 class="primary"
-                :disabled="!data.channels.length || allWatching"
-                @click="watching = data.channels.map((c: Item) => c.id)"
+                :disabled="!viewChannels.length || allWatching"
+                @click="watching = viewChannels.map((c: Item) => c.id)"
               >
                 <Icon name="play" />打开全部画面
               </button>
             </div>
           </div>
-          <div v-if="!data.channels.length" class="empty panel">
+          <div v-if="!viewChannels.length" class="empty panel">
             <span class="large-clock"><Icon name="live" /></span>
             还没有可观看的摄像头
             <p>
@@ -1434,12 +1657,16 @@ onBeforeUnmount(() => {
           <section v-else :class="['live-grid', liveLayout]">
             <article
               class="panel live-card"
-              v-for="c in data.channels"
+              v-for="c in viewChannels"
               :key="c.id"
             >
               <div class="section-heading">
                 <div>
-                  <h2>{{ c.name }}</h2>
+                  <h2>
+                    <a :href="deviceHash(c.device_id || c.id, 'live', c.id)">{{
+                      c.name
+                    }}</a>
+                  </h2>
                   <span class="muted">{{ c.model }} · 镜头 {{ c.lens }}</span>
                 </div>
                 <button
@@ -1462,7 +1689,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <CameraControls
-                v-if="isAdmin && watching.includes(c.id)"
+                v-if="isAdmin && page !== 'device' && watching.includes(c.id)"
                 :channel="c.id"
               />
               <div class="live-footer">
@@ -1475,7 +1702,7 @@ onBeforeUnmount(() => {
                     class="text-button"
                     @click="watchDevice(c.device_id)"
                     v-if="
-                      data.channels.filter(
+                      viewChannels.filter(
                         (v: Item) => v.device_id === c.device_id,
                       ).length > 1
                     "
@@ -1484,10 +1711,7 @@ onBeforeUnmount(() => {
                   ><button
                     v-if="user.role !== 'viewer'"
                     class="text-button"
-                    @click="
-                      selectedChannel = c.id;
-                      go('recordings');
-                    "
+                    @click="openDevice(c.device_id || c.id, 'recordings', c.id)"
                   >
                     录像回放
                   </button>
@@ -1497,13 +1721,23 @@ onBeforeUnmount(() => {
           </section>
         </template>
 
-        <template v-else-if="page === 'recordings'">
+        <template v-else-if="isReplayPage">
           <div class="panel filter-panel">
             <div class="filter-bar">
               <label
-                >摄像头<select v-model="selectedChannel">
-                  <option value="">全部摄像头</option>
-                  <option v-for="c in data.channels" :value="c.id">
+                >摄像头<select
+                  :value="selectedChannel"
+                  @change="
+                    page === 'device'
+                      ? deviceChannel(
+                          ($event.target as HTMLSelectElement).value,
+                        )
+                      : (selectedChannel = ($event.target as HTMLSelectElement)
+                          .value)
+                  "
+                >
+                  <option v-if="page !== 'device'" value="">全部摄像头</option>
+                  <option v-for="c in viewChannels" :value="c.id">
                     {{ c.name }}
                   </option>
                 </select></label

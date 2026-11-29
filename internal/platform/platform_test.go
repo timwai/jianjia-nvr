@@ -461,7 +461,7 @@ func TestPlatformPWAAssets(t *testing.T) {
 	if err := s.initAccounts(); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"/platform/manifest.webmanifest", "/platform/sw.js", "/platform/icons/icon-192.png"} {
+	for _, p := range []string{"/", "/index.html", "/stream.html", "/platform", "/platform/manifest.webmanifest", "/platform/sw.js", "/platform/icons/icon-192.png"} {
 		gr := httptest.NewRecorder()
 		if !s.accountGuard(gr, httptest.NewRequest("GET", p, nil)) {
 			t.Fatalf("accountGuard blocked PWA asset %s: %d", p, gr.Code)

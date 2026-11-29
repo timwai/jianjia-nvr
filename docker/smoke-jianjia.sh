@@ -24,6 +24,9 @@ docker exec "$name" sh -ec '
     ffmpeg -v error -f lavfi -i testsrc2=size=64x64:rate=1 -frames:v 1 -c:v libx264 -y /tmp/image-smoke.mkv
     ffmpeg -v error -xerror -i /tmp/image-smoke.mkv -frames:v 1 -f null -
     curl --noproxy "*" --fail --silent http://127.0.0.1:11984/platform/ | grep -q "见家 NVR"
+    test "$(curl --noproxy "*" --silent --output /dev/null --write-out "%{http_code}" http://127.0.0.1:11984/)" = 302
+    test "$(curl --noproxy "*" --silent --output /dev/null --write-out "%{redirect_url}" http://127.0.0.1:11984/)" = http://127.0.0.1:11984/platform/
+    curl --noproxy "*" --fail --silent http://127.0.0.1:11984/video-rtc.js | grep -q "class VideoRTC"
     test "$(curl --noproxy "*" --silent --output /dev/null --write-out "%{http_code}" http://127.0.0.1:11984/api/config)" = 428
     test "$(stat -c %a /config/jianjia-nvr.yaml)" = 600
 '
