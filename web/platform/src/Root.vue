@@ -7,6 +7,7 @@ import { request, type LocalUser } from "./api";
 const serverHost = location.host;
 const user = ref<LocalUser | null>(null),
   ready = ref(false),
+  statusUnavailable = ref(false),
   initialized = ref(true),
   canSetup = ref(false);
 const error = ref(""),
@@ -30,12 +31,16 @@ try {
     .slice(0, 4);
 } catch {}
 async function status() {
+  ready.value = false;
+  error.value = "";
   try {
     const state = await request("auth/status");
     user.value = state.user;
     initialized.value = state.initialized;
     canSetup.value = state.can_setup;
+    statusUnavailable.value = false;
   } catch (e) {
+    statusUnavailable.value = true;
     error.value = (e as Error).message;
   } finally {
     ready.value = true;
@@ -119,6 +124,17 @@ onBeforeUnmount(() =>
     </div>
   </div>
   <App v-else-if="user" :user="user" @logout="logout" />
+  <div v-else-if="statusUnavailable" class="auth-shell">
+    <div class="auth-theme"><ThemeButton /></div>
+    <section class="auth-card">
+      <span class="brand-symbol">见</span>
+      <h1>暂时无法连接见家 NVR</h1>
+      <p>
+        请检查网络与本地服务，然后重试。实时画面、录像和账号信息需要连接服务后读取。
+      </p>
+      <button class="primary" @click="status()">重新连接</button>
+    </section>
+  </div>
   <div v-else class="auth-shell">
     <div class="auth-theme"><ThemeButton /></div>
     <section class="auth-card">

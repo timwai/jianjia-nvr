@@ -35,6 +35,7 @@ jobs:
       - name: Build interface
         run: |
           npm --prefix web/platform ci
+          npm --prefix web/platform test
           npm --prefix web/platform run build
           git diff --exit-code -- internal/platform/ui
       - name: Start isolated S3 service
