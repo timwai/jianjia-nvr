@@ -17,6 +17,22 @@ vm.runInNewContext(outputText, { exports, URLSearchParams });
 const { groupDevices, deviceHash, parseDeviceRoute, selectDeviceChannel } =
   exports;
 
+test("device summary distinguishes paused, receiving, unknown and partially failed recording", () => {
+  const channels = [{ id: "one" }, { id: "two" }];
+  const summary = (one, two) => exports.deviceHealthSummary(channels, [
+    { id: "one", state: one }, { id: "two", state: two },
+  ]);
+  assert.equal(summary("idle", "idle").label, "录像暂停");
+  assert.equal(summary("receiving", "unknown").label, "正在接收画面");
+  assert.equal(summary("unknown", "unknown").label, "等待检测");
+  assert.equal(summary("recording", "recording").label, "2/2 路录像");
+  for (const issue of ["stalled", "auth_required", "storage_unavailable", "unavailable"]) {
+    assert.equal(summary("recording", issue).label, "需关注");
+    assert.equal(summary("recording", issue).recording, 1);
+    assert.equal(summary("recording", issue).tone, "amber");
+  }
+});
+
 test("physical devices group lenses once and preserve stable lens order", () => {
   const devices = groupDevices([
     { id: "b", device_id: "dual", name: "庭院 · 镜头 2", lens: 2 },
