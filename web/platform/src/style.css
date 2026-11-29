@@ -4378,15 +4378,21 @@ main {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   min-height: 36px;
   padding: 6px 12px;
   border-radius: 999px;
   font-size: 0.8125rem;
 }
 .device-lens-selector button strong {
+  flex-shrink: 0;
   font-weight: 600;
 }
 .device-lens-selector button span.muted {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 0.78rem;
 }
 .device-lens-selector button.selected {
