@@ -297,6 +297,11 @@ func (s *Server) maintenance() {
 			if l.State == "unchecked" || l.State == "needs_relink" {
 				continue
 			}
+			if l.Writable {
+				if q, d := s.libraryNeedsSpace(l, 1, 0); q || d {
+					_ = s.ensureLibrarySpace(ctx, l, 1)
+				}
+			}
 			checkErr := s.checkLibrary(ctx, l)
 			state := "ready"
 			if checkErr != nil {

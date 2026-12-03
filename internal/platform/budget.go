@@ -13,7 +13,7 @@ func (s *Server) cacheBudget(additional int64) error {
 	if additional < 0 || additional > s.cfg.CacheBytes || s.cacheUsed() > s.cfg.CacheBytes-additional {
 		return errors.New("本地缓存配额不足，唯一暂存副本已保留")
 	}
-	if free, e := freeSpace(s.cfg.DataDir); e == nil && free < uint64(additional)+(128<<20) {
+	if free, e := s.freeBytes(s.cfg.DataDir); e == nil && free < uint64(additional)+(128<<20) {
 		return errors.New("本地可用空间不足，已停止写入以保留暂存副本")
 	}
 	return nil

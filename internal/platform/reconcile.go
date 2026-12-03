@@ -77,7 +77,7 @@ func (s *Server) recoverSessions() {
 			if seg.Codec == "" {
 				continue
 			}
-			p := pendingSegment{Segment: seg, LibraryID: session.LibraryID, Key: "recordings/" + session.ChannelID + "/" + seg.Start.Format("2006/01/02") + "/" + seg.ID + ".mkv", Filename: filename}
+			p := pendingSegment{Segment: seg, LibraryID: session.LibraryID, Key: s.recordingKey(seg, session.ChannelName), Filename: filename}
 			_ = atomicJSON(filename+".pending.json", p)
 		}
 		return nil

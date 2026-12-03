@@ -328,7 +328,15 @@ func (s *Server) deleteObject(ctx context.Context, l Library, key string) error 
 		return e
 	}
 	defer root.Close()
-	return root.Remove(key)
+	err := root.Remove(key)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		for dir := path.Dir(key); dir != "." && dir != "/" && dir != "recordings"; dir = path.Dir(dir) {
+			if root.Remove(dir) != nil {
+				break
+			}
+		}
+	}
+	return err
 }
 func (s *Server) verifyObject(ctx context.Context, l Library, key string, size int64, sha string) error {
 	f, e := s.readObject(ctx, l, key)
@@ -361,6 +369,181 @@ func (s *Server) libraryUsed(id string) int64 {
 	_ = s.store.db.QueryRow("SELECT COALESCE(SUM(json_extract(data,'$.size')),0) FROM locations WHERE library=?", id).Scan(&n)
 	return n
 }
+func (s *Server) libraryNeedsSpace(l Library, additional, replaced int64) (bool, bool) {
+	quotaExceeded := l.QuotaBytes > 0 && s.libraryUsed(l.ID)-replaced+additional > l.QuotaBytes
+	diskLow := false
+	if l.Type != "s3" {
+		need := uint64(128 << 20)
+		if additional > 0 {
+			need += uint64(additional)
+		}
+		if free, err := s.freeBytes(l.Path); err == nil && free < need {
+			diskLow = true
+		}
+	}
+	return quotaExceeded, diskLow
+}
+
+func segmentProtectedByJobs(seg Segment, locID, libraryID string, jobs []Job) bool {
+	for _, j := range jobs {
+		if j.Kind == "copy" && j.State != "completed" && j.State != "cancelled" && (j.Source == "" || j.Source == libraryID) && (j.ChannelID == "" || j.ChannelID == seg.ChannelID) && (j.Start.IsZero() || seg.End.After(j.Start)) && (j.End.IsZero() || seg.Start.Before(j.End)) {
+			return true
+		}
+		if j.Kind == "replay" && !terminalJob(j.State) && j.Source == locID {
+			return true
+		}
+		if j.Kind == "export" && !terminalJob(j.State) && (j.ChannelID == "" || j.ChannelID == seg.ChannelID) && (j.Start.IsZero() || seg.End.After(j.Start)) && (j.End.IsZero() || seg.Start.Before(j.End)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) pruneOldestDayLocked(ctx context.Context, l Library, upperBound time.Time, excludeLocID string) (string, int, error) {
+	current, e := s.library(l.ID)
+	if e != nil || !current.Writable {
+		return "", 0, nil
+	}
+	l = current
+	jobs, e := readAll[Job](s.store, "jobs")
+	if e != nil {
+		return "", 0, e
+	}
+	zone := s.recordingZone()
+	var (
+		targets   []Location
+		dayLabel  string
+		cutoff    time.Time
+		lastStart string
+		lastID    string
+	)
+	for {
+		q := "SELECT s.start,l.id,l.data,s.data FROM locations l JOIN segments s ON s.id=l.segment WHERE l.library=?"
+		args := []any{l.ID}
+		if !upperBound.IsZero() {
+			q += " AND s.start<?"
+			args = append(args, upperBound.UTC().Format(indexTimeFormat))
+		}
+		if !cutoff.IsZero() {
+			q += " AND s.start<?"
+			args = append(args, cutoff.UTC().Format(indexTimeFormat))
+		}
+		if lastStart != "" {
+			q += " AND (s.start,l.id)>(?,?)"
+			args = append(args, lastStart, lastID)
+		}
+		rows, err := s.store.db.QueryContext(ctx, q+" ORDER BY s.start ASC,l.id ASC LIMIT 200", args...)
+		if err != nil {
+			return "", 0, err
+		}
+		count := 0
+		stop := false
+		for rows.Next() {
+			count++
+			var rawLoc, rawSeg []byte
+			if err = rows.Scan(&lastStart, &lastID, &rawLoc, &rawSeg); err != nil {
+				break
+			}
+			var loc Location
+			var seg Segment
+			if json.Unmarshal(rawLoc, &loc) != nil || json.Unmarshal(rawSeg, &seg) != nil {
+				continue
+			}
+			if loc.ID == excludeLocID || !safeKey(loc.Key) || segmentProtectedByJobs(seg, loc.ID, l.ID, jobs) {
+				continue
+			}
+			if cutoff.IsZero() {
+				localStart := seg.Start.In(zone)
+				y, m, d := localStart.Date()
+				dayStart := time.Date(y, m, d, 0, 0, 0, 0, localStart.Location())
+				cutoff = dayStart.AddDate(0, 0, 1).UTC()
+				if !upperBound.IsZero() && upperBound.Before(cutoff) {
+					cutoff = upperBound
+				}
+				dayLabel = dayStart.Format("2006-01-02")
+			}
+			if !seg.Start.Before(cutoff) {
+				stop = true
+				break
+			}
+			targets = append(targets, loc)
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		if err != nil {
+			return "", 0, err
+		}
+		if stop || count < 200 {
+			break
+		}
+	}
+	if len(targets) == 0 {
+		return "", 0, nil
+	}
+	removed := 0
+	for _, loc := range targets {
+		if e = s.deleteObject(ctx, l, loc.Key); e != nil && !errors.Is(e, os.ErrNotExist) {
+			return dayLabel, removed, e
+		}
+		if e = s.deleteObject(ctx, l, loc.Key+".meta.json"); e != nil && !errors.Is(e, os.ErrNotExist) {
+			return dayLabel, removed, e
+		}
+		if _, e = s.store.db.Exec("DELETE FROM locations WHERE id=?", loc.ID); e != nil {
+			return dayLabel, removed, e
+		}
+		removed++
+	}
+	_, _ = s.store.db.Exec("DELETE FROM segments WHERE NOT EXISTS (SELECT 1 FROM locations WHERE locations.segment=segments.id)")
+	return dayLabel, removed, nil
+}
+
+func (s *Server) ensureLibrarySpaceLocked(ctx context.Context, l Library, additional, replaced int64, upperBound time.Time, excludeLocID string) error {
+	quotaExceeded, diskLow := s.libraryNeedsSpace(l, additional, replaced)
+	var cleanedDays []string
+	totalRemoved := 0
+	for quotaExceeded || diskLow {
+		day, removed, err := s.pruneOldestDayLocked(ctx, l, upperBound, excludeLocID)
+		if err != nil {
+			s.raise("retention", l.ID, "空间不足自动清理旧录像失败", "warning")
+			break
+		}
+		if removed == 0 {
+			break
+		}
+		totalRemoved += removed
+		if len(cleanedDays) == 0 || cleanedDays[len(cleanedDays)-1] != day {
+			cleanedDays = append(cleanedDays, day)
+		}
+		quotaExceeded, diskLow = s.libraryNeedsSpace(l, additional, replaced)
+	}
+	if totalRemoved > 0 {
+		s.raise("autoprune", l.ID, fmt.Sprintf("录像库「%s」空间不足，已自动清理最早日期（%s）录像共 %d 个分片", l.Name, strings.Join(cleanedDays, "、"), totalRemoved), "info")
+	}
+	if quotaExceeded {
+		return errors.New("录像库配额不足")
+	}
+	if diskLow {
+		return errors.New("存储卷空间不足，已保留本地暂存")
+	}
+	if totalRemoved > 0 {
+		s.resolve("quota", l.ID)
+		s.resolve("storage", l.ID)
+	}
+	return nil
+}
+
+func (s *Server) ensureLibrarySpace(ctx context.Context, l Library, additional int64) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	current, e := s.library(l.ID)
+	if e != nil {
+		return e
+	}
+	return s.ensureLibrarySpaceLocked(ctx, current, additional, 0, time.Now().UTC(), "")
+}
+
 func (s *Server) saveCopy(ctx context.Context, seg Segment, l Library, key, filename string) (Location, error) {
 	n, sha, e := hashFile(filename)
 	if e != nil {
@@ -390,13 +573,8 @@ func (s *Server) saveCopy(ctx context.Context, seg Segment, l Library, key, file
 		}
 		replaced = old.Size
 	}
-	if l.QuotaBytes > 0 && s.libraryUsed(l.ID)-replaced+n > l.QuotaBytes {
-		return loc, errors.New("录像库配额不足")
-	}
-	if l.Type != "s3" {
-		if free, e := freeSpace(l.Path); e == nil && free < uint64(n)+(128<<20) {
-			return loc, errors.New("存储卷空间不足，已保留本地暂存")
-		}
+	if e = s.ensureLibrarySpaceLocked(ctx, l, n, replaced, seg.Start, loc.ID); e != nil {
+		return loc, e
 	}
 	f, e := os.Open(filename)
 	if e != nil {
@@ -438,7 +616,7 @@ func (s *Server) checkLibrary(ctx context.Context, l Library) error {
 		return nil
 	}
 	if l.Type != "s3" {
-		if free, e := freeSpace(l.Path); e == nil && free < 128<<20 {
+		if free, e := s.freeBytes(l.Path); e == nil && free < 128<<20 {
 			return errors.New("存储卷可用空间不足 128 MB")
 		}
 	}

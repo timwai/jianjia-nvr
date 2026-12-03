@@ -282,7 +282,8 @@ func (s *Server) libraryFilesAPI(w http.ResponseWriter, r *http.Request, id stri
 			args = append(args, to.UTC().Format(indexTimeFormat))
 		}
 		var total int
-		if err = s.store.db.QueryRow("SELECT COUNT(*) FROM locations l JOIN segments s ON s.id=l.segment WHERE "+where, args...).Scan(&total); err != nil {
+		var totalBytes int64
+		if err = s.store.db.QueryRow("SELECT COUNT(*),COALESCE(SUM(json_extract(l.data,'$.size')),0) FROM locations l JOIN segments s ON s.id=l.segment WHERE "+where, args...).Scan(&total, &totalBytes); err != nil {
 			bad(w, 500, "文件列表读取失败")
 			return
 		}
@@ -312,7 +313,7 @@ func (s *Server) libraryFilesAPI(w http.ResponseWriter, r *http.Request, id stri
 			bad(w, 500, "文件索引读取失败")
 			return
 		}
-		jsonResponse(w, map[string]any{"files": files, "total": total, "offset": offset, "limit": 100})
+		jsonResponse(w, map[string]any{"files": files, "total": total, "total_bytes": totalBytes, "offset": offset, "limit": 100})
 		return
 	}
 	if r.Method != "DELETE" {
@@ -320,10 +321,31 @@ func (s *Server) libraryFilesAPI(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	var v struct {
-		IDs []string `json:"ids"`
+		IDs     []string  `json:"ids"`
+		Channel string    `json:"channel"`
+		From    time.Time `json:"from"`
+		To      time.Time `json:"to"`
 	}
-	if body(r, &v) != nil || len(v.IDs) == 0 || len(v.IDs) > 200 {
-		bad(w, 400, "每次请选择 1～200 个文件")
+	if body(r, &v) != nil {
+		bad(w, 400, "清理参数无效")
+		return
+	}
+	rangeMode := len(v.IDs) == 0 && (!v.From.IsZero() || !v.To.IsZero())
+	if len(v.IDs) > 0 && (!v.From.IsZero() || !v.To.IsZero() || v.Channel != "") {
+		bad(w, 400, "请勿同时指定文件列表与时间范围")
+		return
+	}
+	if rangeMode {
+		if v.From.IsZero() || v.To.IsZero() || !v.To.After(v.From) {
+			bad(w, 400, "请选择有效的清理起止时间")
+			return
+		}
+		if v.Channel != "" && validateID(v.Channel) != nil {
+			bad(w, 400, "摄像头标识无效")
+			return
+		}
+	} else if len(v.IDs) == 0 || len(v.IDs) > 200 {
+		bad(w, 400, "每次请选择 1～200 个文件，或指定时间范围清理")
 		return
 	}
 	if !l.Writable {
@@ -346,30 +368,80 @@ func (s *Server) libraryFilesAPI(w http.ResponseWriter, r *http.Request, id stri
 	defer s.artifactMu.Unlock()
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
+	l, err = s.library(id)
+	if err != nil {
+		bad(w, 404, "录像库不存在")
+		return
+	}
+	if !l.Writable {
+		bad(w, 409, "只读录像库不能删除文件")
+		return
+	}
 	locations := []Location{}
-	seen := map[string]bool{}
-	for _, fid := range v.IDs {
-		if seen[fid] {
-			continue
+	timeout := 2 * time.Minute
+	if rangeMode {
+		timeout = 10 * time.Minute
+		where := "l.library=? AND s.end>? AND s.start<?"
+		args := []any{id, v.From.UTC().Format(indexTimeFormat), v.To.UTC().Format(indexTimeFormat)}
+		if v.Channel != "" {
+			where += " AND s.channel=?"
+			args = append(args, v.Channel)
 		}
-		seen[fid] = true
-		seg, loc, err := s.store.location(fid)
-		if err != nil || loc.LibraryID != id || !safeKey(loc.Key) {
-			bad(w, 400, "所选文件不属于此录像库或已不存在")
+		rows, qErr := s.store.db.Query("SELECT l.data FROM locations l JOIN segments s ON s.id=l.segment WHERE "+where+" ORDER BY s.start ASC,l.id ASC", args...)
+		if qErr != nil {
+			bad(w, 500, "文件列表读取失败")
 			return
 		}
-		for _, j := range jobs {
-			if j.Kind == "ingest" && !terminalJob(j.State) && j.Target == id && (j.ChannelID == "" || j.ChannelID == seg.ChannelID) {
-				bad(w, 409, "所选通道仍有分片正在归档，请稍后重试")
+		for rows.Next() {
+			var raw []byte
+			var loc Location
+			if qErr = rows.Scan(&raw); qErr != nil {
+				break
+			}
+			if json.Unmarshal(raw, &loc) != nil || !safeKey(loc.Key) {
+				qErr = errors.New("invalid index")
+				break
+			}
+			locations = append(locations, loc)
+		}
+		if qErr == nil {
+			qErr = rows.Err()
+		}
+		rows.Close()
+		if qErr != nil {
+			bad(w, 500, "文件索引读取失败")
+			return
+		}
+		if len(locations) == 0 {
+			jsonResponse(w, map[string]any{"deleted": []string{}, "deleted_count": 0, "freed_bytes": int64(0), "failed": []string{}, "message": "所选时间范围内没有录像文件"})
+			return
+		}
+	} else {
+		seen := map[string]bool{}
+		for _, fid := range v.IDs {
+			if seen[fid] {
+				continue
+			}
+			seen[fid] = true
+			seg, loc, err := s.store.location(fid)
+			if err != nil || loc.LibraryID != id || !safeKey(loc.Key) {
+				bad(w, 400, "所选文件不属于此录像库或已不存在")
 				return
 			}
+			for _, j := range jobs {
+				if j.Kind == "ingest" && !terminalJob(j.State) && j.Target == id && (j.ChannelID == "" || j.ChannelID == seg.ChannelID) {
+					bad(w, 409, "所选通道仍有分片正在归档，请稍后重试")
+					return
+				}
+			}
+			locations = append(locations, loc)
 		}
-		locations = append(locations, loc)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	deleted := []string{}
 	failed := []string{}
+	var freedBytes int64
 	for _, loc := range locations {
 		if err = s.deleteObject(ctx, l, loc.Key); err != nil && !errors.Is(err, os.ErrNotExist) {
 			failed = append(failed, loc.ID)
@@ -384,7 +456,8 @@ func (s *Server) libraryFilesAPI(w http.ResponseWriter, r *http.Request, id stri
 			continue
 		}
 		deleted = append(deleted, loc.ID)
+		freedBytes += loc.Size
 	}
 	_, _ = s.store.db.Exec("DELETE FROM segments WHERE NOT EXISTS (SELECT 1 FROM locations WHERE locations.segment=segments.id)")
-	jsonResponse(w, map[string]any{"deleted": deleted, "failed": failed, "message": fmt.Sprintf("已删除 %d 个文件，失败 %d 个", len(deleted), len(failed))})
+	jsonResponse(w, map[string]any{"deleted": deleted, "deleted_count": len(deleted), "freed_bytes": freedBytes, "failed": failed, "message": fmt.Sprintf("已删除 %d 个文件，失败 %d 个", len(deleted), len(failed))})
 }

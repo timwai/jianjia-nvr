@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/AlexxIT/go2rtc/internal/api"
 	"github.com/AlexxIT/go2rtc/internal/app"
@@ -102,6 +103,7 @@ type Server struct {
 	cameraLifecycleMu sync.Mutex
 	cameraClosed      bool
 	cameraWG          sync.WaitGroup
+	freeSpaceFn       func(string) (uint64, error)
 }
 
 func Init() {
@@ -366,6 +368,18 @@ func (s *Server) settings() Settings {
 		v = Settings{ID: "main", DefaultLibrary: "local", Timezone: "Asia/Shanghai"}
 	}
 	return v
+}
+func (s *Server) recordingZone() *time.Location {
+	if z, err := time.LoadLocation(s.settings().Timezone); err == nil {
+		return z
+	}
+	return time.Local
+}
+func (s *Server) freeBytes(name string) (uint64, error) {
+	if s.freeSpaceFn != nil {
+		return s.freeSpaceFn(name)
+	}
+	return freeSpace(name)
 }
 func (s *Server) rtspURL(stream string) string {
 	return "rtsp://127.0.0.1:" + rtsp.Port + "/" + url.PathEscape(stream)

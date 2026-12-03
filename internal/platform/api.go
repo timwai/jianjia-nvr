@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 )
@@ -139,7 +140,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 				bad(w, 503, "录像暂时不可读取")
 				return
 			}
-			w.Header().Set("Content-Disposition", "attachment; filename="+loc.SegmentID+".mkv")
+			dlName := path.Base(loc.Key)
+			if dlName == "" || dlName == "." || dlName == "/" || strings.ContainsAny(dlName, "\"\\\r\n") {
+				dlName = loc.SegmentID + ".mkv"
+			}
+			w.Header().Set("Content-Disposition", "attachment; filename="+dlName)
 			http.ServeFile(w, r, name)
 			return
 		}

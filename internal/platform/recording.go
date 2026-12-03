@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type pendingSegment struct {
@@ -23,9 +24,81 @@ type pendingSegment struct {
 	Filename  string  `json:"filename"`
 }
 type recordingSession struct {
-	ChannelID string    `json:"channel_id"`
-	LibraryID string    `json:"library_id"`
-	Anchor    time.Time `json:"anchor"`
+	ChannelID   string    `json:"channel_id"`
+	ChannelName string    `json:"channel_name,omitempty"`
+	LibraryID   string    `json:"library_id"`
+	Anchor      time.Time `json:"anchor"`
+}
+
+func sanitizePathSegment(name string) string {
+	var b strings.Builder
+	lastSep := false
+	count := 0
+	for _, r := range strings.TrimSpace(name) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) || strings.ContainsRune(`/ \:*?"<>|·`, r) {
+			if b.Len() > 0 && !lastSep {
+				b.WriteByte('-')
+				lastSep = true
+				count++
+			}
+			continue
+		}
+		if r == '-' || r == '_' {
+			if b.Len() == 0 || lastSep {
+				continue
+			}
+			b.WriteRune(r)
+			lastSep = true
+			count++
+			continue
+		}
+		b.WriteRune(r)
+		lastSep = false
+		count++
+		if count >= 40 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), ".-_ ")
+}
+
+func (s *Server) channelFolderName(channelID, fallbackName string) string {
+	name := ""
+	if s.controlMu.TryRLock() {
+		if ch, ok := s.channel(channelID); ok && ch.Name != "" {
+			name = ch.Name
+		}
+		s.controlMu.RUnlock()
+	}
+	if name == "" {
+		var ch Channel
+		if s.store.get("channels", channelID, &ch) == nil && ch.Name != "" {
+			name = ch.Name
+		}
+	}
+	if name == "" {
+		name = fallbackName
+	}
+	clean := sanitizePathSegment(name)
+	if clean == "" || clean == channelID {
+		return channelID
+	}
+	return clean + "_" + channelID
+}
+
+func (s *Server) recordingKey(seg Segment, fallbackName string) string {
+	zone := s.recordingZone()
+	start := seg.Start.In(zone)
+	end := seg.End.In(zone)
+	folder := s.channelFolderName(seg.ChannelID, fallbackName)
+	dateDir := start.Format("2006-01-02")
+	hourDir := start.Format("15")
+	fileBase := fmt.Sprintf("%s_%s-%s_%s.mkv", start.Format("20060102"), start.Format("150405"), end.Format("150405"), seg.ID)
+	key := fmt.Sprintf("recordings/%s/%s/%s/%s", folder, dateDir, hourDir, fileBase)
+	if !safeKey(key) {
+		return fmt.Sprintf("recordings/%s/%s/%s/%s", seg.ChannelID, dateDir, hourDir, fileBase)
+	}
+	return key
 }
 type probeInfo struct {
 	Streams []struct {
@@ -115,7 +188,16 @@ func (s *Server) record(ctx context.Context, p Policy) error {
 	if e != nil {
 		return errors.New("录像目标库不存在")
 	}
+	if !library.Writable {
+		return errors.New("录像库只读")
+	}
 	checkCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	if q, d := s.libraryNeedsSpace(library, 1, 0); q || d {
+		_ = s.ensureLibrarySpace(checkCtx, library, 1)
+		if latest, latestErr := s.library(library.ID); latestErr == nil {
+			library = latest
+		}
+	}
 	e = s.checkLibrary(checkCtx, library)
 	cancel()
 	if e != nil {
@@ -123,9 +205,6 @@ func (s *Server) record(ctx context.Context, p Policy) error {
 		return e
 	}
 	s.resolve("storage", library.ID)
-	if !library.Writable {
-		return errors.New("录像库只读")
-	}
 	if library.QuotaBytes > 0 && s.libraryUsed(library.ID) >= library.QuotaBytes {
 		return errors.New("录像库配额已用尽")
 	}
@@ -139,7 +218,7 @@ func (s *Server) record(ctx context.Context, p Policy) error {
 		return e
 	}
 	playlist := filepath.Join(dir, "segments.csv")
-	meta := recordingSession{ChannelID: p.ID, LibraryID: p.LibraryID, Anchor: time.Now().UTC()}
+	meta := recordingSession{ChannelID: p.ID, ChannelName: channel.Name, LibraryID: p.LibraryID, Anchor: time.Now().UTC()}
 	if e = atomicJSON(filepath.Join(dir, "session.json"), meta); e != nil {
 		return e
 	}
@@ -250,7 +329,7 @@ func (s *Server) record(ctx context.Context, p Policy) error {
 			if seg.Codec == "" {
 				continue
 			}
-			pending := pendingSegment{Segment: seg, LibraryID: p.LibraryID, Key: fmt.Sprintf("recordings/%s/%s/%s.mkv", p.ID, seg.Start.Format("2006/01/02"), seg.ID), Filename: filename}
+			pending := pendingSegment{Segment: seg, LibraryID: p.LibraryID, Key: s.recordingKey(seg, meta.ChannelName), Filename: filename}
 			if atomicJSON(filename+".pending.json", pending) != nil {
 				continue
 			}

@@ -3097,7 +3097,7 @@ onBeforeUnmount(() => {
                 min="0"
                 step="0.1"
                 v-model.number="form.quota_gb"
-              /><small>0 表示不限制</small></label
+              /><small>0 表示不限制；空间或配额不足时自动清理最早一天的录像</small></label
             ><label
               >保留天数<input
                 type="number"
