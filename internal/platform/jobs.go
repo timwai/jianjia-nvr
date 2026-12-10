@@ -38,7 +38,7 @@ func (s *Server) newJob(j Job) (Job, error) {
 				return old, nil
 			}
 			if old.State == "completed" && time.Since(old.Updated) < 24*time.Hour {
-				if _, e := os.Stat(old.Artifact); e == nil {
+				if replayArtifactExists(old) {
 					return old, nil
 				}
 			}
@@ -174,7 +174,7 @@ func jobName(kind string) string {
 	case "reindex":
 		return "索引重建"
 	case "replay":
-		return "兼容回放"
+		return "录像回放"
 	case "export":
 		return "录像导出"
 	}

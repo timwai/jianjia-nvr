@@ -547,7 +547,7 @@ const jobNames: Item = {
   ingest: "分片归档",
   copy: "录像备份",
   snapshot: "配置与索引备份",
-  replay: "兼容回放",
+  replay: "录像回放",
   export: "录像导出",
   reindex: "索引重建",
 };
@@ -827,13 +827,13 @@ function updateReplay(j: Item) {
   replayComplete.value = j.state === "completed";
   if (
     j.state === "completed" ||
-    (j.playback_mode === "stream" && j.ready && j.state === "running")
+    ((j.playback_format === "hls" || j.playback_mode === "stream") && j.ready && j.state === "running")
   ) {
     replayURL.value =
       API +
       "jobs/" +
       j.id +
-      (j.playback_mode === "stream" ? "/hls/index.m3u8" : "/file");
+      (j.playback_format === "hls" || j.playback_mode === "stream" ? "/hls/index.m3u8" : "/file");
     replayPending.value = false;
     replayStatus.value = "";
     if (alreadyPlaying && j.state === "completed" && isReplayPage.value)
@@ -880,6 +880,7 @@ async function playSegment(s: Item, seek = 0, mode?: "native" | "compatible") {
   replayMode.value = mode || (nativePlayback(s) ? "native" : "compatible");
   replayOffset = replayMode.value === "compatible" ? seek : 0;
   requestedSeek.value = replayMode.value === "native" ? seek : 0;
+  pendingNativeSeek = requestedSeek.value;
   replayStarted = Date.now();
   replayPending.value = true;
   replayStatus.value =
@@ -935,6 +936,22 @@ function pollReplay(sequence: number, id: string) {
     pollReplay(sequence, id);
   }, 600);
 }
+let pendingNativeSeek = 0;
+function applyReplaySeek() {
+  const video = replayVideo.value;
+  if (!video || !pendingNativeSeek) return;
+  const seek = pendingNativeSeek;
+  let available = false;
+  for (let i = 0; i < video.seekable.length; i++) {
+    if (video.seekable.start(i) <= seek && video.seekable.end(i) > seek) available = true;
+  }
+  if (!replayURL.value.endsWith(".m3u8") && Number.isFinite(video.duration) && video.duration > seek) available = true;
+  if (available) {
+    pendingNativeSeek = 0;
+    video.currentTime = seek;
+    video.play().catch(() => {});
+  } else video.pause();
+}
 function replayError(event: Event) {
   const video = event.target as HTMLVideoElement;
   if (!activeSegment.value || !replayURL.value || video !== replayVideo.value)
@@ -973,27 +990,31 @@ watch([replayURL, isReplayPage], async ([url, currentPage]) => {
           "此浏览器不支持兼容流，请使用新版 Safari、Chrome 或 Edge",
         );
       const instance = new Hls({
-        startPosition: 0,
+        startPosition: requestedSeek.value,
         liveDurationInfinity: true,
         backBufferLength: 30,
       });
       hls = instance;
       instance.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal && sequence === playerSequence) {
-          replayFailed = true;
-          replayStatus.value = "兼容画面加载失败，请重试";
-          replayURL.value = "";
+          if (replayMode.value === "native" && activeSegment.value && (data.type === Hls.ErrorTypes.MEDIA_ERROR || data.details === "manifestIncompatibleCodecsError")) {
+            playSegment(activeSegment.value, Math.max(requestedSeek.value, video.currentTime || 0), "compatible");
+          } else {
+            replayFailed = true;
+            replayStatus.value = "录像加载失败，请重试";
+            replayURL.value = "";
+          }
         }
       });
       instance.on(Hls.Events.MANIFEST_PARSED, () => {
-        video.play().catch(() => {});
+        if (!pendingNativeSeek) video.play().catch(() => {});
       });
       instance.loadSource(url);
       instance.attachMedia(video);
     } else {
       video.src = url;
       video.load();
-      video.play().catch(() => {});
+      if (!pendingNativeSeek) video.play().catch(() => {});
     }
   } catch (e) {
     if (sequence !== playerSequence || disposed) return;
@@ -1004,7 +1025,7 @@ watch([replayURL, isReplayPage], async ([url, currentPage]) => {
 });
 async function prefetchNext() {
   if (!activeSegment.value) return;
-  if (replayMode.value === "compatible" && !replayComplete.value) return;
+  if (!replayComplete.value) return;
   const list = segments.value.filter(
     (s) => s.channel_id === activeSegment.value?.channel_id,
   );
@@ -2084,13 +2105,12 @@ onBeforeUnmount(() => {
                     v-if="replayURL"
                     ref="replayVideo"
                     controls
-                    autoplay
                     playsinline
                     @error="replayError"
-                    @loadeddata="prefetchNext()"
-                    @loadedmetadata="
-                      replayVideo && (replayVideo.currentTime = requestedSeek)
-                    "
+                    @loadeddata="applyReplaySeek(); prefetchNext()"
+                    @loadedmetadata="applyReplaySeek()"
+                    @durationchange="applyReplaySeek()"
+                    @progress="applyReplaySeek()"
                     @ended="adjacentSegment(1, true)"
                   ></video>
                   <div v-else class="replay-placeholder">
@@ -3112,7 +3132,7 @@ onBeforeUnmount(() => {
                 v-model="form.prefix"
                 placeholder="留空会自动分配独立前缀" /></label
             ><template v-if="form.type === 'webdav'">
-              <label>写入方式<select v-model="form.webdav_write_mode"><option value="atomic">标准写入（上传后改名）</option><option value="direct">兼容直写（OpenList 等服务）</option></select><small>兼容直写跳过远端改名，回读校验通过后才登记录像。OpenList 的 WebDAV 策略需设为本机代理。</small></label>
+              <label>写入方式<select v-model="form.webdav_write_mode"><option value="atomic">标准写入（上传后改名）</option><option value="direct">兼容直写（OpenList 等服务）</option></select><small>兼容直写跳过远端改名，回读校验通过后才登记录像。读取支持安全跟随 302 直链；直链不可用时可使用 OpenList 本机代理。</small></label>
             </template>
             <template v-if="form.type === 'webdav' || form.type === 'smb'">
               <label>用户名<input v-model="form.username" autocomplete="off" required maxlength="1024" /></label>

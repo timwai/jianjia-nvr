@@ -84,11 +84,12 @@ func (s *Server) validateWebDAV(l *Library) error {
 }
 
 type webdavClient struct {
-	base      *url.URL
-	username  string
-	password  string
-	client    *http.Client
-	transport *http.Transport
+	base       *url.URL
+	username   string
+	password   string
+	client     *http.Client
+	readClient *http.Client
+	transport  *http.Transport
 }
 
 type webdavClientEntry struct {
@@ -113,11 +114,12 @@ func (s *Server) webdav(l Library) (*webdavClient, error) {
 			return entry.client, nil
 		}
 		entry.client.transport.CloseIdleConnections()
+		entry.client.readClient.CloseIdleConnections()
 	}
 	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext, ResponseHeaderTimeout: 20 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 16, MaxIdleConnsPerHost: 8, TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true}
-	c := &webdavClient{base: u, username: credential.Username, password: credential.Password, transport: transport}
-	// A redirect must never forward a password, read outside the selected library,
-	// or turn PUT/MOVE/DELETE into another HTTP method.
+	c := &webdavClient{base: u, username: credential.Username, password: credential.Password, transport: transport, readClient: newDAVReadClient()}
+	// DAV mutations never follow redirects. Read-only redirects use a separate
+	// credential-stripping client with public-address checks.
 	c.client = &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if s.webdavClients == nil {
 		s.webdavClients = map[string]webdavClientEntry{}
@@ -175,14 +177,14 @@ func webdavStatus(code int) error {
 	case http.StatusInsufficientStorage:
 		return errors.New("WebDAV 服务器存储空间不足")
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-		return errors.New("WebDAV 返回重定向；OpenList 请将该存储的 WebDAV 策略设为本机代理，其他服务请填写最终地址")
+		return errors.New("WebDAV 写入或目录操作返回重定向，请填写最终服务地址；读取支持安全重定向")
 	default:
 		return fmt.Errorf("WebDAV 请求失败（HTTP %d）", code)
 	}
 }
 
 func (c *webdavClient) read(ctx context.Context, key string) (io.ReadCloser, error) {
-	resp, err := c.request(ctx, "GET", c.objectURL(key, false), nil, 0, nil)
+	resp, _, err := c.readRequest(ctx, "GET", key, nil, nil)
 	if err != nil {
 		return nil, err
 	}
