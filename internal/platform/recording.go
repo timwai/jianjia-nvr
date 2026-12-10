@@ -100,6 +100,7 @@ func (s *Server) recordingKey(seg Segment, fallbackName string) string {
 	}
 	return key
 }
+
 type probeInfo struct {
 	Streams []struct {
 		CodecType string `json:"codec_type"`
@@ -430,7 +431,7 @@ func (s *Server) materialize(ctx context.Context, loc Location) (string, error) 
 	if e != nil {
 		return "", e
 	}
-	if l.Type != "s3" {
+	if !remoteLibrary(l) {
 		root, e := s.localRoot(l)
 		if e != nil {
 			return "", e

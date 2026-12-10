@@ -17,22 +17,25 @@ import (
 )
 
 type Library struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Type          string `json:"type"`
-	Path          string `json:"path,omitempty"`
-	Endpoint      string `json:"endpoint,omitempty"`
-	Bucket        string `json:"bucket,omitempty"`
-	Region        string `json:"region,omitempty"`
-	Prefix        string `json:"prefix,omitempty"`
-	CredentialRef string `json:"credential_ref,omitempty"`
-	PathStyle     bool   `json:"path_style"`
-	Writable      bool   `json:"writable"`
-	RetentionDays int    `json:"retention_days"`
-	QuotaBytes    int64  `json:"quota_bytes"`
-	UsedBytes     int64  `json:"used_bytes"`
-	State         string `json:"state"`
-	Identity      string `json:"identity,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Type            string `json:"type"`
+	Path            string `json:"path,omitempty"`
+	Endpoint        string `json:"endpoint,omitempty"`
+	Bucket          string `json:"bucket,omitempty"`
+	Region          string `json:"region,omitempty"`
+	Prefix          string `json:"prefix,omitempty"`
+	CredentialRef   string `json:"credential_ref,omitempty"`
+	Username        string `json:"username,omitempty"`
+	AccessKey       string `json:"access_key,omitempty"`
+	HasSessionToken bool   `json:"has_session_token,omitempty"`
+	PathStyle       bool   `json:"path_style"`
+	Writable        bool   `json:"writable"`
+	RetentionDays   int    `json:"retention_days"`
+	QuotaBytes      int64  `json:"quota_bytes"`
+	UsedBytes       int64  `json:"used_bytes"`
+	State           string `json:"state"`
+	Identity        string `json:"identity,omitempty"`
 }
 type Channel struct {
 	ID           string            `json:"id"`

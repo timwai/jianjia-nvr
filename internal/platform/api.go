@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 	"time"
@@ -72,7 +73,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			}
 			for i := range libs {
 				libs[i].UsedBytes = s.libraryUsed(libs[i].ID)
-				libs[i].Identity = ""
+				libs[i] = s.publicLibrary(libs[i])
 			}
 			policies, _ := readAll[Policy](s.store, "policies")
 			s.alertMu.Lock()
@@ -481,11 +482,12 @@ func (s *Server) libraryAPI(w http.ResponseWriter, r *http.Request, parts []stri
 		return
 	}
 	if (r.Method == "POST" && len(parts) == 1) || (r.Method == "PUT" && len(parts) == 2) {
-		var l Library
-		if body(r, &l) != nil {
+		var input libraryInput
+		if body(r, &input) != nil {
 			bad(w, 400, "录像库配置无效")
 			return
 		}
+		l := input.Library
 		s.mutationMu.Lock()
 		defer s.mutationMu.Unlock()
 		if len(parts) == 2 {
@@ -496,7 +498,10 @@ func (s *Server) libraryAPI(w http.ResponseWriter, r *http.Request, parts []stri
 			}
 			l.ID = old.ID
 			l.Identity = old.Identity
-			moved := old.Type != l.Type || old.Path != l.Path || old.Endpoint != l.Endpoint || old.Bucket != l.Bucket || old.Prefix != l.Prefix
+			if old.Type == l.Type && l.CredentialRef == "" {
+				l.CredentialRef = old.CredentialRef
+			}
+			moved := old.Type != l.Type || old.Path != l.Path || old.Endpoint != l.Endpoint || old.Bucket != l.Bucket || old.Prefix != l.Prefix || old.Type == "webdav" && old.Username != "" && old.Username != l.Username
 			if moved {
 				policies, _ := readAll[Policy](s.store, "policies")
 				for _, p := range policies {
@@ -513,7 +518,7 @@ func (s *Server) libraryAPI(w http.ResponseWriter, r *http.Request, parts []stri
 					}
 				}
 			}
-			if s.libraryUsed(old.ID) > 0 && old.State != "needs_relink" && (old.Type != l.Type || old.Path != l.Path || old.Endpoint != l.Endpoint || old.Bucket != l.Bucket || old.Prefix != l.Prefix) {
+			if s.libraryUsed(old.ID) > 0 && old.State != "needs_relink" && moved {
 				bad(w, 409, "含录像的库不能直接更换地址，请新建库并备份录像")
 				return
 			}
@@ -521,17 +526,21 @@ func (s *Server) libraryAPI(w http.ResponseWriter, r *http.Request, parts []stri
 			l.ID = uid()
 			l.Identity = ""
 		}
+		credential, e := s.prepareStorageCredential(&l, input)
+		if e != nil {
+			bad(w, 400, e.Error())
+			return
+		}
 		if e := s.validateLibrary(&l); e != nil {
 			bad(w, 400, e.Error())
 			return
 		}
 		l.UsedBytes = 0
-		if e := s.store.put("libraries", l.ID, l); e != nil {
+		if e := s.storeLibrary(l, credential); e != nil {
 			bad(w, 500, "录像库保存失败")
 			return
 		}
-		l.Identity = ""
-		jsonResponse(w, l)
+		jsonResponse(w, s.publicLibrary(l))
 		return
 	}
 	if r.Method == "DELETE" && len(parts) == 2 {
@@ -572,7 +581,12 @@ func (s *Server) libraryAPI(w http.ResponseWriter, r *http.Request, parts []stri
 			entry.transport.CloseIdleConnections()
 			delete(s.s3Clients, id)
 		}
+		if entry, ok := s.webdavClients[id]; ok {
+			entry.client.transport.CloseIdleConnections()
+			delete(s.webdavClients, id)
+		}
 		s.storageMu.Unlock()
+		_ = os.Remove(s.storageCredentialPath(id))
 		jsonResponse(w, map[string]bool{"ok": true})
 		return
 	}

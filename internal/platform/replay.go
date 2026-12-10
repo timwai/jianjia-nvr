@@ -126,7 +126,7 @@ func (s *Server) clipSource(ctx context.Context, seg Segment) (string, error) {
 	sort.SliceStable(seg.Locations, func(i, k int) bool {
 		l, _ := s.library(seg.Locations[i].LibraryID)
 		r, _ := s.library(seg.Locations[k].LibraryID)
-		return l.Type != "s3" && r.Type == "s3"
+		return !remoteLibrary(l) && remoteLibrary(r)
 	})
 	for _, loc := range seg.Locations {
 		if name, e := s.materialize(ctx, loc); e == nil {

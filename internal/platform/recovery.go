@@ -304,7 +304,7 @@ func (s *Server) stageRecovery(reader io.Reader) (recoveryPreview, error) {
 	if e = validateBundle(bundle); e != nil {
 		return preview, e
 	}
-	preview = recoveryPreview{ID: id, Created: bundle.Created, Libraries: len(bundle.Libraries), Channels: len(bundle.Channels), Segments: len(bundle.Segments), Warnings: []string{"恢复后录像和备份策略均暂停，存储库保持只读；确认目录后再启用写入", "小米授权和对象存储密钥不在备份中，需在本机配置文件中提供"}}
+	preview = recoveryPreview{ID: id, Created: bundle.Created, Libraries: len(bundle.Libraries), Channels: len(bundle.Channels), Segments: len(bundle.Segments), Warnings: []string{"恢复后录像和备份策略均暂停，存储库保持只读；确认目录后再启用写入", "小米授权和存储密码、密钥不在备份中；存储凭据可在录像库页面重新填写"}}
 	preview.LibraryDetails = append([]Library{}, bundle.Libraries...)
 	for i := range preview.LibraryDetails {
 		preview.LibraryDetails[i].Identity = ""
@@ -320,12 +320,12 @@ func (s *Server) stageRecovery(reader io.Reader) (recoveryPreview, error) {
 		}
 	}
 	for _, l := range bundle.Libraries {
-		if l.Type != "s3" && !s.allowedPath(l.Path) {
+		if !remoteLibrary(l) && !s.allowedPath(l.Path) {
 			preview.Warnings = append(preview.Warnings, "录像库 "+l.Name+" 需要重新关联允许的目录")
 		}
-		if l.Type == "s3" {
-			if _, ok := s.cfg.Credentials[l.CredentialRef]; !ok {
-				preview.Warnings = append(preview.Warnings, "录像库 "+l.Name+" 缺少凭据引用")
+		if remoteLibrary(l) {
+			if _, err := s.storageCredential(l); err != nil {
+				preview.Warnings = append(preview.Warnings, "录像库 "+l.Name+" 缺少凭据，请在录像库页面重新填写")
 			}
 		}
 	}
@@ -363,13 +363,18 @@ func validateBundle(b recoveryBundle) error {
 		}
 	}
 	for _, l := range b.Libraries {
-		if validateID(l.ID) != nil || libs[l.ID] || strings.TrimSpace(l.Name) == "" || len(l.Name) > 200 || l.RetentionDays < 0 || l.RetentionDays > 36500 || l.QuotaBytes < 0 || (l.Type != "local" && l.Type != "mount" && l.Type != "external" && l.Type != "s3") {
+		if validateID(l.ID) != nil || libs[l.ID] || strings.TrimSpace(l.Name) == "" || len(l.Name) > 200 || l.RetentionDays < 0 || l.RetentionDays > 36500 || l.QuotaBytes < 0 || (l.Type != "local" && l.Type != "mount" && l.Type != "external" && l.Type != "s3" && l.Type != "webdav") {
 			return errors.New("恢复包中的录像库配置无效")
 		}
 		if l.Type == "s3" {
 			u, e := url.Parse(l.Endpoint)
 			if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || (u.Scheme != "http" && u.Scheme != "https") || !safeKey(l.Prefix) || strings.ContainsAny(l.Bucket, "/\\ \x00") {
 				return errors.New("恢复包中的对象库地址无效")
+			}
+		}
+		if l.Type == "webdav" {
+			if _, err := webdavEndpoint(l.Endpoint); err != nil || !safeKey(l.Prefix) {
+				return errors.New("恢复包中的 WebDAV 地址无效")
 			}
 		}
 		libs[l.ID] = true
@@ -505,7 +510,7 @@ func (s *Server) applyRecovery(id string) (string, error) {
 	for _, l := range b.Libraries {
 		l.State = "unchecked"
 		l.Writable = false
-		if l.Type != "s3" && !s.allowedPath(l.Path) {
+		if !remoteLibrary(l) && !s.allowedPath(l.Path) {
 			l.Path = ""
 			l.State = "needs_relink"
 			l.Writable = false

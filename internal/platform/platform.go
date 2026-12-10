@@ -54,9 +54,11 @@ func platformUIHandler() http.HandlerFunc {
 }
 
 type Credential struct {
-	AccessKey    string `yaml:"access_key"`
-	SecretKey    string `yaml:"secret_key"`
-	SessionToken string `yaml:"session_token"`
+	AccessKey    string `yaml:"access_key" json:"access_key,omitempty"`
+	SecretKey    string `yaml:"secret_key" json:"secret_key,omitempty"`
+	SessionToken string `yaml:"session_token" json:"session_token,omitempty"`
+	Username     string `yaml:"username" json:"username,omitempty"`
+	Password     string `yaml:"password" json:"password,omitempty"`
 }
 type Config struct {
 	Enabled        bool                  `yaml:"enabled"`
@@ -97,6 +99,7 @@ type Server struct {
 	managedSources    map[string][]string
 	storageMu         sync.Mutex
 	s3Clients         map[string]s3ClientEntry
+	webdavClients     map[string]webdavClientEntry
 	accounts          *accountStore
 	cameraControls    sync.Map
 	cameraBackend     cameraControlBackend
@@ -270,6 +273,9 @@ func (s *Server) Close() error {
 	s.storageMu.Lock()
 	for _, entry := range s.s3Clients {
 		entry.transport.CloseIdleConnections()
+	}
+	for _, entry := range s.webdavClients {
+		entry.client.transport.CloseIdleConnections()
 	}
 	s.storageMu.Unlock()
 	if s.accounts != nil {
