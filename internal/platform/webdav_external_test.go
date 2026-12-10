@@ -49,19 +49,19 @@ func TestExternalDAVNativeRangeReplay(t *testing.T) {
 		if err != nil {
 			return
 		}
-		entries, err := client.list(clean, "", "1")
+		// This directory was newly allocated solely for this test. A cloud
+		// directory cache can still list the just-deleted objects; deleting
+		// the owned directory also removes that stale empty fixture container.
+		response, err := client.request(clean, "DELETE", client.objectURL("", true), nil, 0, nil)
 		if err != nil {
+			t.Errorf("temporary test directory cleanup failed: %v", err)
 			return
 		}
-		if len(entries) == 1 {
-			response, err := client.request(clean, "DELETE", client.objectURL("", true), nil, 0, nil)
-			if err == nil {
-				closeWebDAVResponse(response)
-				if response.StatusCode != http.StatusNoContent && response.StatusCode != http.StatusOK {
-					t.Error("temporary empty test directory cleanup failed")
-				}
-			}
+		closeWebDAVResponse(response)
+		if response.StatusCode != http.StatusNoContent && response.StatusCode != http.StatusOK && response.StatusCode != http.StatusNotFound {
+			t.Error("temporary test directory cleanup failed")
 		}
+
 	})
 	source := filepath.Join(s.cfg.DataDir, "generated.mkv")
 	if err = exec.CommandContext(ctx, s.cfg.FFmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10", "-t", "8", "-c:v", "libx264", "-g", "10", source).Run(); err != nil {
