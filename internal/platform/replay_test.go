@@ -89,6 +89,12 @@ func TestStreamingReplayAccessAndSeekIsolation(t *testing.T) {
 	if w.Code != 401 {
 		t.Fatal("anonymous stream allowed", w.Code)
 	}
+	zero.PlaybackMode = "native"
+	_ = s.store.put("jobs", zero.ID, zero)
+	w, _ = identityRequest(t, s, c, "GET", "jobs/"+zero.ID+"/hls/index.m3u8", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "#EXT-X-START:TIME-OFFSET=0") {
+		t.Fatal("native HLS not served from beginning", w.Code, w.Body.String())
+	}
 	zero.Owner = "another-user"
 	_ = s.store.put("jobs", zero.ID, zero)
 	w, _ = identityRequest(t, s, c, "GET", "jobs/"+zero.ID+"/hls/init.mp4", nil)

@@ -349,6 +349,7 @@ func TestS3RoundTripAndReindex(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	assertReplayRange(t, s, l, copied)
 	cached, e := s.materialize(ctx, copied)
 	if e != nil {
 		t.Fatal(e)

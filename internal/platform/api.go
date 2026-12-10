@@ -583,6 +583,7 @@ func (s *Server) libraryAPI(w http.ResponseWriter, r *http.Request, parts []stri
 		}
 		if entry, ok := s.webdavClients[id]; ok {
 			entry.client.transport.CloseIdleConnections()
+			entry.client.readClient.CloseIdleConnections()
 			delete(s.webdavClients, id)
 		}
 		s.storageMu.Unlock()

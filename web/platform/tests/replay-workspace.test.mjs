@@ -295,3 +295,32 @@ test("SMB form keeps its share and password while removing other storage credent
   app.newLibrary({id: "dav", type: "webdav", webdav_write_mode: "direct", quota_bytes: 0});
   assert.equal(app.form.webdav_write_mode, "direct");
 });
+
+test("native HLS becomes playable while running and reuses the same player URL on completion", async () => {
+  const app = await workspace((path, method) => Promise.resolve(path === "jobs" && method === "POST" ? {id: "native-hls", state: "running", playback_mode: "native", playback_format: "hls", ready: true} : {}));
+  await app.playSegment(segment, 0, "native");
+  assert.equal(app.replayPending.value, false);
+  assert.ok(app.replayURL.value.endsWith("jobs/native-hls/hls/index.m3u8"));
+  const current = app.replayURL.value;
+  app.updateReplay({id: "native-hls", state: "completed", playback_mode: "native", playback_format: "hls", ready: true});
+  assert.equal(app.replayURL.value, current);
+  assert.equal(app.replayComplete.value, true);
+});
+
+test("native progressive seek waits for the requested range and applies it only once", async () => {
+  const app = await workspace((path, method) => Promise.resolve(path === "jobs" && method === "POST" ? {id: "native-hls", state: "running", playback_mode: "native", playback_format: "hls", ready: true} : {}));
+  await app.playSegment(segment, 20, "native");
+  let end = 4, plays = 0, pauses = 0;
+  const video = {currentTime: 0, duration: Infinity, seekable: {length: 1, start: () => 0, end: () => end}, pause: () => {pauses++}, play: () => {plays++; return Promise.resolve()}};
+  app.replayVideo.value = video;
+  app.applyReplaySeek();
+  assert.equal(video.currentTime, 0);
+  assert.equal(pauses, 1);
+  end = 30;
+  app.applyReplaySeek();
+  assert.equal(video.currentTime, 20);
+  assert.equal(plays, 1);
+  video.currentTime = 21;
+  app.applyReplaySeek();
+  assert.equal(video.currentTime, 21);
+});

@@ -276,6 +276,7 @@ func (s *Server) Close() error {
 	}
 	for _, entry := range s.webdavClients {
 		entry.client.transport.CloseIdleConnections()
+		entry.client.readClient.CloseIdleConnections()
 	}
 	s.storageMu.Unlock()
 	if s.accounts != nil {

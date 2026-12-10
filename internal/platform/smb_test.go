@@ -98,6 +98,7 @@ func TestSMBIntegrationRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertReplayRange(t, s, l, loc)
 	t.Cleanup(func() {
 		_ = s.deleteObject(context.Background(), l, key)
 		_ = s.deleteObject(context.Background(), l, key+".meta.json")
