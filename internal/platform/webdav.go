@@ -16,7 +16,11 @@ import (
 	"time"
 )
 
-func remoteLibrary(l Library) bool { return l.Type == "s3" || l.Type == "webdav" }
+func remoteLibrary(l Library) bool { return l.Type == "s3" || l.Type == "webdav" || l.Type == "smb" }
+func directWebDAV(l Library) bool  { return l.Type == "webdav" && l.WebDAVWriteMode == "direct" }
+func validWebDAVWriteMode(mode string) bool {
+	return mode == "" || mode == "atomic" || mode == "direct"
+}
 
 // Endpoint paths are decoded once by net/url; construct every child with URL.Path
 // so camera names containing spaces, Unicode, # or % remain single path segments.
@@ -35,6 +39,10 @@ func webdavEndpoint(endpoint string) (*url.URL, error) {
 }
 
 func (s *Server) validateWebDAV(l *Library) error {
+	l.Share, l.Domain = "", ""
+	if !validWebDAVWriteMode(l.WebDAVWriteMode) {
+		return errors.New("WebDAV 写入方式无效")
+	}
 	u, err := webdavEndpoint(l.Endpoint)
 	if err != nil {
 		return err
@@ -167,7 +175,7 @@ func webdavStatus(code int) error {
 	case http.StatusInsufficientStorage:
 		return errors.New("WebDAV 服务器存储空间不足")
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-		return errors.New("WebDAV 地址发生重定向，请填写最终服务地址")
+		return errors.New("WebDAV 返回重定向；OpenList 请将该存储的 WebDAV 策略设为本机代理，其他服务请填写最终地址")
 	default:
 		return fmt.Errorf("WebDAV 请求失败（HTTP %d）", code)
 	}
@@ -325,10 +333,7 @@ func (c *webdavClient) ensureRoot(ctx context.Context, l Library) error {
 	return nil
 }
 
-func (c *webdavClient) write(ctx context.Context, l Library, key string, reader io.Reader, size int64) error {
-	if size < 0 {
-		return errors.New("WebDAV 文件大小无效")
-	}
+func (c *webdavClient) prepareWrite(ctx context.Context, l Library, key string) error {
 	if err := c.ensureRoot(ctx, l); err != nil {
 		return err
 	}
@@ -343,6 +348,16 @@ func (c *webdavClient) write(ctx context.Context, l Library, key string, reader 
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+func (c *webdavClient) write(ctx context.Context, l Library, key string, reader io.Reader, size int64) error {
+	if size < 0 {
+		return errors.New("WebDAV 文件大小无效")
+	}
+	if err := c.prepareWrite(ctx, l, key); err != nil {
+		return err
 	}
 	tmp := key + ".writing-" + uid()
 	// Cancellation must still remove a failed upload, within a short deadline.
@@ -376,7 +391,7 @@ func (c *webdavClient) write(ctx context.Context, l Library, key string, reader 
 	}
 	closeWebDAVResponse(resp)
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
-		return webdavStatus(resp.StatusCode)
+		return fmt.Errorf("WebDAV 改名失败：%w；若服务不支持改名，可切换兼容直写", webdavStatus(resp.StatusCode))
 	}
 	return nil
 }

@@ -363,7 +363,7 @@ func validateBundle(b recoveryBundle) error {
 		}
 	}
 	for _, l := range b.Libraries {
-		if validateID(l.ID) != nil || libs[l.ID] || strings.TrimSpace(l.Name) == "" || len(l.Name) > 200 || l.RetentionDays < 0 || l.RetentionDays > 36500 || l.QuotaBytes < 0 || (l.Type != "local" && l.Type != "mount" && l.Type != "external" && l.Type != "s3" && l.Type != "webdav") {
+		if validateID(l.ID) != nil || libs[l.ID] || strings.TrimSpace(l.Name) == "" || len(l.Name) > 200 || l.RetentionDays < 0 || l.RetentionDays > 36500 || l.QuotaBytes < 0 || (l.Type != "local" && l.Type != "mount" && l.Type != "external" && l.Type != "s3" && l.Type != "webdav" && l.Type != "smb") {
 			return errors.New("恢复包中的录像库配置无效")
 		}
 		if l.Type == "s3" {
@@ -372,8 +372,11 @@ func validateBundle(b recoveryBundle) error {
 				return errors.New("恢复包中的对象库地址无效")
 			}
 		}
+		if l.Type == "smb" && !validSMBLocation(l) {
+			return errors.New("恢复包中的 SMB 地址无效")
+		}
 		if l.Type == "webdav" {
-			if _, err := webdavEndpoint(l.Endpoint); err != nil || !safeKey(l.Prefix) {
+			if _, err := webdavEndpoint(l.Endpoint); err != nil || !safeKey(l.Prefix) || !validWebDAVWriteMode(l.WebDAVWriteMode) {
 				return errors.New("恢复包中的 WebDAV 地址无效")
 			}
 		}

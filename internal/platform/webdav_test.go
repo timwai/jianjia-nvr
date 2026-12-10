@@ -357,29 +357,37 @@ func TestWebDAVNativeReplayUsesRemoteVideo(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("FFmpeg not installed")
 	}
-	s := testServer(t)
-	endpoint, _ := davFixture(t, nil)
-	l := addDAV(t, s, endpoint)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	name := filepath.Join(s.cfg.DataDir, "dav-video.mkv")
-	if raw, err := exec.CommandContext(ctx, s.cfg.FFmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=5", "-t", "2", "-c:v", "libx264", name).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, raw)
-	}
-	start := time.Now().UTC()
-	seg := Segment{ID: uid(), ChannelID: "cam-1", Start: start, End: start.Add(2 * time.Second), Codec: "h264"}
-	loc, err := s.saveCopy(ctx, seg, l, "recordings/cam/video.mkv", name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Remove(name)
-	j := Job{ID: uid(), Kind: "replay", Source: loc.ID, PlaybackMode: "native"}
-	if err = s.makeClip(ctx, &j); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := exec.CommandContext(ctx, s.cfg.FFprobe, "-v", "error", "-count_frames", "-show_entries", "stream=codec_name,nb_read_frames", "-of", "json", j.Artifact).Output()
-	if err != nil || !bytes.Contains(raw, []byte(`"h264"`)) || !bytes.Contains(raw, []byte(`"10"`)) {
-		t.Fatalf("unplayable WebDAV replay: %v %s", err, raw)
+	for _, mode := range []string{"atomic", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			s := testServer(t)
+			endpoint, _ := davFixture(t, nil)
+			l := addDAV(t, s, endpoint)
+			l.WebDAVWriteMode = mode
+			if err := s.store.put("libraries", l.ID, l); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			name := filepath.Join(s.cfg.DataDir, "dav-video.mkv")
+			if raw, err := exec.CommandContext(ctx, s.cfg.FFmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=5", "-t", "2", "-c:v", "libx264", name).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, raw)
+			}
+			start := time.Now().UTC()
+			seg := Segment{ID: uid(), ChannelID: "cam-1", Start: start, End: start.Add(2 * time.Second), Codec: "h264"}
+			loc, err := s.saveCopy(ctx, seg, l, "recordings/cam/video.mkv", name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(name)
+			j := Job{ID: uid(), Kind: "replay", Source: loc.ID, PlaybackMode: "native"}
+			if err = s.makeClip(ctx, &j); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := exec.CommandContext(ctx, s.cfg.FFprobe, "-v", "error", "-count_frames", "-show_entries", "stream=codec_name,nb_read_frames", "-of", "json", j.Artifact).Output()
+			if err != nil || !bytes.Contains(raw, []byte(`"h264"`)) || !bytes.Contains(raw, []byte(`"10"`)) {
+				t.Fatalf("unplayable WebDAV replay: %v %s", err, raw)
+			}
+		})
 	}
 }
 

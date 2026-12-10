@@ -474,6 +474,7 @@ const names: Item = {
   external: "外置存储",
   s3: "对象存储",
   webdav: "WebDAV",
+  smb: "SMB 共享",
   passed: "通过",
   problem: "异常",
   recovery: "恢复",
@@ -1097,6 +1098,9 @@ function newLibrary(l?: Item) {
           region: "us-east-1",
           prefix: "",
           credential_ref: "",
+          share: "",
+          domain: "",
+          webdav_write_mode: "atomic",
           username: "",
           password: "",
           access_key: "",
@@ -1108,6 +1112,7 @@ function newLibrary(l?: Item) {
           quota_gb: 100,
         },
   );
+  if (form.type === "webdav" && !form.webdav_write_mode) form.webdav_write_mode = "atomic";
   modal.value = "library";
 }
 watch(
@@ -1124,6 +1129,7 @@ watch(
 function libraryAddress(l: Item) {
   if (l.type === "s3") return l.endpoint + "/" + l.bucket + "/" + l.prefix;
   if (l.type === "webdav") return l.endpoint + "/" + l.prefix;
+  if (l.type === "smb") return l.endpoint + "/" + l.share + "/" + l.prefix;
   return l.path || "等待重新关联目录";
 }
 async function saveLibrary() {
@@ -1133,7 +1139,9 @@ async function saveLibrary() {
       quota_bytes: Math.round(Number(form.quota_gb) * 1073741824),
     };
     delete v.quota_gb;
-    if (v.type !== "webdav") { delete v.username; delete v.password; }
+    if (v.type !== "webdav" && v.type !== "smb") { delete v.username; delete v.password; }
+    if (v.type !== "webdav") delete v.webdav_write_mode;
+    if (v.type !== "smb") { delete v.share; delete v.domain; }
     if (v.type !== "s3") {
       delete v.access_key; delete v.secret_key; delete v.session_token;
       delete v.has_session_token; delete v.clear_session_token;
@@ -2572,7 +2580,7 @@ onBeforeUnmount(() => {
                 <span class="storage-icon"
                   ><Icon
                     :name="
-                      l.type === 's3' || l.type === 'webdav'
+                      l.type === 's3' || l.type === 'webdav' || l.type === 'smb'
                         ? 'cloud'
                         : l.type === 'mount'
                           ? 'folderNetwork'
@@ -3072,11 +3080,12 @@ onBeforeUnmount(() => {
             >存储类型<select v-model="form.type">
               <option value="local">本地目录</option>
               <option value="mount">NAS 挂载目录</option>
+              <option value="smb">SMB 共享</option>
               <option value="external">外置存储</option>
               <option value="s3">S3 兼容对象存储</option>
               <option value="webdav">WebDAV</option>
             </select></label
-          ><label v-if="form.type !== 's3' && form.type !== 'webdav'"
+          ><label v-if="!['s3', 'webdav', 'smb'].includes(form.type)"
             >目录<input
               v-model="form.path"
               placeholder="/绝对路径/录像目录"
@@ -3085,9 +3094,13 @@ onBeforeUnmount(() => {
             ><label
               >服务地址<input
                 v-model="form.endpoint"
-                :placeholder="form.type === 'webdav' ? 'https://dav.example.com/remote.php/dav/files/用户名' : 'https://s3.example.com'"
+                :placeholder="form.type === 'smb' ? '192.168.31.14 或 nas.example.com:445' : form.type === 'webdav' ? 'https://dav.example.com/remote.php/dav/files/用户名' : 'https://s3.example.com'"
                 required
             /></label>
+            <div v-if="form.type === 'smb'" class="field-pair">
+              <label>共享名<input v-model="form.share" placeholder="例如：recordings" required maxlength="255" /></label>
+              <label>域（可选）<input v-model="form.domain" placeholder="WORKGROUP 或公司域" maxlength="255" /></label>
+            </div>
             <div v-if="form.type === 's3'" class="field-pair">
               <label>存储桶<input v-model="form.bucket" required /></label
               ><label
@@ -3095,12 +3108,15 @@ onBeforeUnmount(() => {
               /></label>
             </div>
             <label
-              >{{ form.type === 'webdav' ? '录像目录' : '对象前缀' }}<input
+              >{{ form.type === 's3' ? '对象前缀' : '录像目录' }}<input
                 v-model="form.prefix"
                 placeholder="留空会自动分配独立前缀" /></label
             ><template v-if="form.type === 'webdav'">
+              <label>写入方式<select v-model="form.webdav_write_mode"><option value="atomic">标准写入（上传后改名）</option><option value="direct">兼容直写（OpenList 等服务）</option></select><small>兼容直写跳过远端改名，回读校验通过后才登记录像。OpenList 的 WebDAV 策略需设为本机代理。</small></label>
+            </template>
+            <template v-if="form.type === 'webdav' || form.type === 'smb'">
               <label>用户名<input v-model="form.username" autocomplete="off" required maxlength="1024" /></label>
-              <label>密码<input v-model="form.password" type="password" autocomplete="new-password" :required="!form.id" :placeholder="form.id ? '留空保留已保存的密码' : 'WebDAV 密码或应用专用密码'" maxlength="8192" /></label>
+              <label>密码<input v-model="form.password" type="password" autocomplete="new-password" :required="!form.id" :placeholder="form.id ? '留空保留已保存的密码' : form.type === 'smb' ? 'SMB 账号密码' : 'WebDAV 密码或应用专用密码'" maxlength="8192" /></label>
             </template>
             <template v-else>
               <label>Access Key<input v-model="form.access_key" autocomplete="off" required maxlength="1024" /></label>
