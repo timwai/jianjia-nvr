@@ -3,6 +3,7 @@ package platform
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -207,6 +208,81 @@ func TestDAVRangesRejectIgnoredInvalidAndChangedResponses(t *testing.T) {
 			}
 			if err == nil {
 				t.Fatal("bad response accepted", kind)
+			}
+		})
+	}
+}
+
+func TestDAVRangeRetriesTransientFailuresWithoutChangingBytes(t *testing.T) {
+	for _, failure := range []string{"503", "429", "truncated", "connection"} {
+		t.Run(failure, func(t *testing.T) {
+			s := testServer(t)
+			endpoint, _ := davFixture(t, nil)
+			l := addDAV(t, s, endpoint)
+			c, _ := s.webdav(l)
+			var requests atomic.Int32
+			c.client.Transport = readRoundTripper(func(r *http.Request) (*http.Response, error) {
+				count := requests.Add(1)
+				var a, b int64
+				_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &a, &b)
+				header := http.Header{"Content-Range": {fmt.Sprintf("bytes %d-%d/10", a, b)}, "Etag": {`"v1"`}}
+				if count == 2 {
+					switch failure {
+					case "503":
+						return readResponse(r, 503, http.Header{}, ""), nil
+					case "429":
+						return readResponse(r, 429, http.Header{}, ""), nil
+					case "truncated":
+						response := readResponse(r, 206, header, "")
+						response.ContentLength = b - a + 1
+						return response, nil
+					case "connection":
+						return nil, io.ErrUnexpectedEOF
+					}
+				}
+				return readResponse(r, 206, header, "0123456789"[a:b+1]), nil
+			})
+			f, err := c.rangeFile(s.ctx, "clip", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := make([]byte, 4)
+			if n, err := f.ReadAt(p, 3); err != nil || n != 4 || string(p) != "3456" {
+				t.Fatal("transient read not recovered", err, string(p))
+			}
+			if requests.Load() != 3 {
+				t.Fatal("unexpected request count", requests.Load())
+			}
+		})
+	}
+}
+func TestDAVRangeRetryBoundAndCancellation(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancelled), func(t *testing.T) {
+			s := testServer(t)
+			endpoint, _ := davFixture(t, nil)
+			l := addDAV(t, s, endpoint)
+			c, _ := s.webdav(l)
+			ctx, cancel := context.WithCancel(s.ctx)
+			defer cancel()
+			var count atomic.Int32
+			c.client.Transport = readRoundTripper(func(r *http.Request) (*http.Response, error) {
+				count.Add(1)
+				if cancelled {
+					cancel()
+				}
+				return readResponse(r, 503, http.Header{}, ""), nil
+			})
+			_, err := c.rangeFile(ctx, "clip", 10)
+			if err == nil {
+				t.Fatal("persistent failure accepted")
+			}
+			if cancelled {
+				if !errors.Is(err, context.Canceled) || count.Load() != 1 {
+					t.Fatal("cancelled retry continued", count.Load(), err)
+				}
+			} else if count.Load() != 3 {
+				t.Fatal("unbounded retry", count.Load())
 			}
 		})
 	}
