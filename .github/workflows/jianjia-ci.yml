@@ -62,9 +62,25 @@ jobs:
           done
           docker logs jianjia-ci-s3
           exit 1
+      - name: Start isolated SMB service
+        run: |
+          docker run -d --name jianjia-ci-smb \
+            -p 127.0.0.1:19445:445 \
+            -v "$PWD/.github/testdata/smb-config.yml:/data/config.yml:ro" \
+            crazymax/samba@sha256:b37f7af97c773eddb593537f64da6389e5ee6695bcecf44f3ba1a8a6bcf34125
+          docker exec jianjia-ci-smb sh -c 'mkdir -p /samba/recordings && chown 1000:1000 /samba/recordings'
+          for attempt in $(seq 1 60); do
+            if (echo > /dev/tcp/127.0.0.1/19445) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs jianjia-ci-smb
+          exit 1
       - name: Regression and integration tests
         env:
           JIANJIA_TEST_S3: http://127.0.0.1:19333
+          JIANJIA_TEST_SMB: 127.0.0.1:19445
         run: |
           go test -race -count=1 ./internal/platform ./internal/api/... ./internal/webrtc ./internal/xiaomi ./pkg/xiaomi/... ./cmd/xiaomi-probe
           go test -race ./internal/streams -run 'TestProducerDialObserver|TestActiveProducers'
@@ -82,9 +98,11 @@ jobs:
         with:
           name: jianjia-nvr-binaries
           path: dist/
-      - name: S3 diagnostics
+      - name: Storage diagnostics
         if: failure()
-        run: docker logs --tail 100 jianjia-ci-s3 || true
+        run: |
+          docker logs --tail 100 jianjia-ci-s3 || true
+          docker logs --tail 100 jianjia-ci-smb || true
       - name: Stop test service
         if: always()
-        run: docker rm -f jianjia-ci-s3 || true
+        run: docker rm -f jianjia-ci-s3 jianjia-ci-smb || true

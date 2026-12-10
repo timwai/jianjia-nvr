@@ -17,6 +17,8 @@ import (
 )
 
 type Library struct {
+	Share           string `json:"share,omitempty"`
+	Domain          string `json:"domain,omitempty"`
 	ID              string `json:"id"`
 	Name            string `json:"name"`
 	Type            string `json:"type"`
@@ -29,6 +31,7 @@ type Library struct {
 	Username        string `json:"username,omitempty"`
 	AccessKey       string `json:"access_key,omitempty"`
 	HasSessionToken bool   `json:"has_session_token,omitempty"`
+	WebDAVWriteMode string `json:"webdav_write_mode,omitempty"`
 	PathStyle       bool   `json:"path_style"`
 	Writable        bool   `json:"writable"`
 	RetentionDays   int    `json:"retention_days"`

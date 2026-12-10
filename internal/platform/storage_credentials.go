@@ -28,7 +28,7 @@ func (s *Server) publicLibrary(l Library) Library {
 	l.Identity = ""
 	if remoteLibrary(l) {
 		if c, err := s.storageCredential(l); err == nil {
-			if l.Type == "webdav" {
+			if l.Type == "webdav" || l.Type == "smb" {
 				l.Username = c.Username
 			} else {
 				l.AccessKey, l.HasSessionToken = c.AccessKey, c.SessionToken != ""
@@ -67,11 +67,11 @@ func (s *Server) prepareStorageCredential(l *Library, input libraryInput) (*Cred
 		return nil, errors.New("录像库账号或密钥过长")
 	}
 	managed := l.CredentialRef == storageCredentialRef(l.ID)
-	if l.Type == "webdav" {
+	if l.Type == "webdav" || l.Type == "smb" {
 		l.Username = strings.TrimSpace(l.Username)
 		if l.Username != "" {
 			if oldErr == nil && l.Username != c.Username && input.Password == "" {
-				return nil, errors.New("更换 WebDAV 用户名时请同时填写密码")
+				return nil, errors.New("更换存储库用户名时请同时填写密码")
 			}
 			c.Username = l.Username
 			managed = true
@@ -81,7 +81,7 @@ func (s *Server) prepareStorageCredential(l *Library, input libraryInput) (*Cred
 			managed = true
 		}
 		if c.Username == "" || c.Password == "" || strings.Contains(c.Username, ":") {
-			return nil, errors.New("请填写 WebDAV 用户名和密码；编辑时密码留空可保留原值")
+			return nil, errors.New("请填写存储库用户名和密码；编辑时密码留空可保留原值")
 		}
 		c.AccessKey, c.SecretKey, c.SessionToken = "", "", ""
 		l.Username, l.AccessKey, l.HasSessionToken = c.Username, "", false

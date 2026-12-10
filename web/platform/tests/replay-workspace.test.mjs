@@ -272,3 +272,26 @@ test("changes to another lens keep the authorized current replay; removing it cl
   assert.equal(app.replayURL.value, "");
   assert.equal(app.activeSegment.value, undefined);
 });
+
+test("SMB form keeps its share and password while removing other storage credentials", async () => {
+  const calls = [];
+  const app = await workspace((path, method, body) => {
+    calls.push({path, method, body: body && {...body}});
+    return Promise.resolve(path === "state" ? {channels: [], libraries: [], health: [], policies: [], settings: {}, jobs: [], alerts: [], backup_policies: [], notifications: [], bookmarks: []} : {});
+  }, {hash: "#libraries"});
+  app.newLibrary();
+  Object.assign(app.form, {type: "smb", name: "NAS", endpoint: "smb://nas:445", share: "recordings", prefix: "front", domain: "WORKGROUP", username: "camera", password: "test-only", secret_key: "wrong-type"});
+  await app.saveLibrary();
+  const call = calls.find(c => c.path === "libraries" && c.method === "POST");
+  assert.equal(call.body.share, "recordings");
+  assert.equal(call.body.domain, "WORKGROUP");
+  assert.equal(call.body.password, "test-only");
+  assert.equal(call.body.secret_key, undefined);
+  assert.equal(call.body.webdav_write_mode, undefined);
+  assert.equal(app.form.password, undefined);
+  assert.equal(app.libraryAddress(call.body), "smb://nas:445/recordings/front");
+  app.newLibrary({id: "dav", type: "webdav", quota_bytes: 0});
+  assert.equal(app.form.webdav_write_mode, "atomic");
+  app.newLibrary({id: "dav", type: "webdav", webdav_write_mode: "direct", quota_bytes: 0});
+  assert.equal(app.form.webdav_write_mode, "direct");
+});

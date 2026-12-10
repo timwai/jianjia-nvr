@@ -78,6 +78,11 @@ func (s *Server) validateLibrary(l *Library) error {
 	if l.Type == "webdav" {
 		return s.validateWebDAV(l)
 	}
+	l.WebDAVWriteMode = ""
+	if l.Type == "smb" {
+		return s.validateSMB(l)
+	}
+	l.Share, l.Domain = "", ""
 	if l.Type == "s3" {
 		u, e := url.Parse(l.Endpoint)
 		if e != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
@@ -250,6 +255,9 @@ func (s *Server) readObject(ctx context.Context, l Library, key string) (io.Read
 	if !safeKey(key) {
 		return nil, errors.New("无效文件路径")
 	}
+	if l.Type == "smb" {
+		return s.readSMB(ctx, l, key)
+	}
 	if l.Type == "webdav" {
 		c, err := s.webdav(l)
 		if err != nil {
@@ -287,10 +295,16 @@ func (s *Server) writeObject(ctx context.Context, l Library, key string, r io.Re
 	if !safeKey(key) {
 		return errors.New("无效文件路径")
 	}
+	if l.Type == "smb" {
+		return s.writeSMB(ctx, l, key, r, size)
+	}
 	if l.Type == "webdav" {
 		c, err := s.webdav(l)
 		if err != nil {
 			return err
+		}
+		if directWebDAV(l) {
+			return s.writeWebDAVDirect(ctx, c, l, key, r, size, sha)
 		}
 		return c.write(ctx, l, key, r, size)
 	}
@@ -335,6 +349,9 @@ func (s *Server) writeObject(ctx context.Context, l Library, key string, r io.Re
 func (s *Server) deleteObject(ctx context.Context, l Library, key string) error {
 	if !safeKey(key) || !l.Writable {
 		return errors.New("禁止删除此文件")
+	}
+	if l.Type == "smb" {
+		return s.deleteSMB(ctx, l, key)
 	}
 	if l.Type == "webdav" {
 		c, err := s.webdav(l)
@@ -612,8 +629,11 @@ func (s *Server) saveCopy(ctx context.Context, seg Segment, l Library, key, file
 	if e != nil {
 		return loc, e
 	}
-	if e = s.verifyObject(ctx, l, key, n, sha); e != nil {
-		return loc, e
+	// Direct writes already read back the complete object before succeeding.
+	if !directWebDAV(l) {
+		if e = s.verifyObject(ctx, l, key, n, sha); e != nil {
+			return loc, e
+		}
 	}
 	seg.Locations = nil
 	b, _ := json.Marshal(manifest{Version: 1, Segment: seg, Location: loc})
@@ -635,6 +655,16 @@ func (s *Server) checkLibrary(ctx context.Context, l Library) error {
 		}
 		if _, e = c.list(ctx, "", "0"); e != nil {
 			return e
+		}
+	} else if l.Type == "smb" {
+		c, e := s.smb(ctx, l)
+		if e != nil {
+			return e
+		}
+		_, e = c.target("", l.Writable)
+		c.Close()
+		if e != nil {
+			return smbError(ctx, e)
 		}
 	} else if l.Type == "s3" {
 		c, e := s.s3(l)
@@ -664,18 +694,30 @@ func (s *Server) checkLibrary(ctx context.Context, l Library) error {
 	b := []byte("jianjia-storage-check")
 	h := sha256.Sum256(b)
 	if e := s.writeObject(ctx, l, key, bytes.NewReader(b), int64(len(b)), hex.EncodeToString(h[:])); e != nil {
+		if l.Type == "webdav" || l.Type == "smb" {
+			return fmt.Errorf("录像库写入检测失败：%w", e)
+		}
 		return errors.New("录像库写入检测失败")
 	}
 	if e := s.verifyObject(ctx, l, key, int64(len(b)), hex.EncodeToString(h[:])); e != nil {
 		_ = s.deleteObject(ctx, l, key)
+		if l.Type == "webdav" || l.Type == "smb" {
+			return fmt.Errorf("录像库读取校验失败：%w", e)
+		}
 		return errors.New("录像库读取校验失败")
 	}
 	if e := s.deleteObject(ctx, l, key); e != nil {
+		if l.Type == "webdav" || l.Type == "smb" {
+			return fmt.Errorf("录像库删除检测失败：%w", e)
+		}
 		return errors.New("录像库删除检测失败")
 	}
 	return nil
 }
 func (s *Server) manifestKeys(ctx context.Context, l Library, visit func(string) error) error {
+	if l.Type == "smb" {
+		return s.smbManifests(ctx, l, visit)
+	}
 	if l.Type == "webdav" {
 		c, e := s.webdav(l)
 		if e != nil {

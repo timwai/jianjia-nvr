@@ -501,7 +501,7 @@ func (s *Server) libraryAPI(w http.ResponseWriter, r *http.Request, parts []stri
 			if old.Type == l.Type && l.CredentialRef == "" {
 				l.CredentialRef = old.CredentialRef
 			}
-			moved := old.Type != l.Type || old.Path != l.Path || old.Endpoint != l.Endpoint || old.Bucket != l.Bucket || old.Prefix != l.Prefix || old.Type == "webdav" && old.Username != "" && old.Username != l.Username
+			moved := old.Type != l.Type || old.Path != l.Path || old.Endpoint != l.Endpoint || old.Bucket != l.Bucket || old.Prefix != l.Prefix || old.Share != l.Share || old.Domain != l.Domain || (old.Type == "webdav" || old.Type == "smb") && old.Username != "" && old.Username != l.Username
 			if moved {
 				policies, _ := readAll[Policy](s.store, "policies")
 				for _, p := range policies {

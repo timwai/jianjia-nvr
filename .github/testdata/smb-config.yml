@@ -1,0 +1,22 @@
+# Isolated test credentials; never used by deployed instances.
+auth:
+  - user: jianjia-test
+    group: jianjia-test
+    uid: 1000
+    gid: 1000
+    password: test-only-smb-password
+global:
+  - "server min protocol = SMB2"
+  - "force user = jianjia-test"
+  - "force group = jianjia-test"
+share:
+  - name: recordings
+    path: /samba/recordings
+    readonly: no
+    guestok: no
+    validusers: jianjia-test
+    writelist: jianjia-test
+    recycle: no
+    options:
+      - "follow symlinks = no"
+      - "wide links = no"
