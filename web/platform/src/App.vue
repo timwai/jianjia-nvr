@@ -122,7 +122,7 @@ const titles: Item = {
   overview: ["运行总览", "查看摄像头、录像和备份的实际状态。"],
   live: ["实时画面", "选择画面开始观看，可同时查看双镜头。"],
   recordings: ["录像回放", "时间轴合并所有录像库中的副本。"],
-  libraries: ["录像库", "管理本地、挂载目录、外置存储与对象存储。"],
+  libraries: ["录像库", "管理本地、挂载目录、外置存储、对象存储与 WebDAV。"],
   backups: ["备份策略", "配置自动备份，保留录像副本、配置与时间轴索引。"],
   tasks: ["任务记录", "分类查看任务进展，停止任务或清理历史记录。"],
   settings: ["系统设置", "配置摄像头录像、告警静默与索引恢复。"],
@@ -473,6 +473,7 @@ const names: Item = {
   mount: "挂载目录",
   external: "外置存储",
   s3: "对象存储",
+  webdav: "WebDAV",
   passed: "通过",
   problem: "异常",
   recovery: "恢复",
@@ -1096,6 +1097,11 @@ function newLibrary(l?: Item) {
           region: "us-east-1",
           prefix: "",
           credential_ref: "",
+          username: "",
+          password: "",
+          access_key: "",
+          secret_key: "",
+          session_token: "",
           path_style: true,
           writable: true,
           retention_days: 14,
@@ -1104,6 +1110,22 @@ function newLibrary(l?: Item) {
   );
   modal.value = "library";
 }
+watch(
+  modal,
+  (value) => {
+    if (value !== "library") {
+      delete form.password;
+      delete form.secret_key;
+      delete form.session_token;
+    }
+  },
+  { flush: "sync" },
+);
+function libraryAddress(l: Item) {
+  if (l.type === "s3") return l.endpoint + "/" + l.bucket + "/" + l.prefix;
+  if (l.type === "webdav") return l.endpoint + "/" + l.prefix;
+  return l.path || "等待重新关联目录";
+}
 async function saveLibrary() {
   await act("library", async () => {
     const v: Item = {
@@ -1111,6 +1133,11 @@ async function saveLibrary() {
       quota_bytes: Math.round(Number(form.quota_gb) * 1073741824),
     };
     delete v.quota_gb;
+    if (v.type !== "webdav") { delete v.username; delete v.password; }
+    if (v.type !== "s3") {
+      delete v.access_key; delete v.secret_key; delete v.session_token;
+      delete v.has_session_token; delete v.clear_session_token;
+    }
     await api(
       "libraries" + (form.id ? "/" + form.id : ""),
       form.id ? "PUT" : "POST",
@@ -2545,7 +2572,7 @@ onBeforeUnmount(() => {
                 <span class="storage-icon"
                   ><Icon
                     :name="
-                      l.type === 's3'
+                      l.type === 's3' || l.type === 'webdav'
                         ? 'cloud'
                         : l.type === 'mount'
                           ? 'folderNetwork'
@@ -2574,11 +2601,7 @@ onBeforeUnmount(() => {
               <p class="muted">
                 {{ label(l.type) }} · {{ l.writable ? "可写入" : "只读" }}
               </p>
-              <code>{{
-                l.type === "s3"
-                  ? l.endpoint + "/" + l.bucket + "/" + l.prefix
-                  : l.path || "等待重新关联目录"
-              }}</code>
+              <code>{{ libraryAddress(l) }}</code>
               <div class="capacity-label">
                 <strong>{{ bytes(l.used_bytes) }}</strong
                 ><span>{{
@@ -2633,11 +2656,11 @@ onBeforeUnmount(() => {
             <button class="add-library" @click="newLibrary()">
               <span class="add-library-icon"><Icon name="plus" /></span
               ><strong>添加一个录像库</strong
-              ><small>本地 · 挂载目录 · 外置 · S3</small>
+              ><small>本地 · 挂载目录 · 外置 · S3 · WebDAV</small>
             </button>
           </section>
           <p class="footnote">
-            目录需要预先创建在本机允许的存储根目录内。挂载目录与外置存储会检查身份标记，避免挂载消失后误写到其他磁盘。
+            本地目录需要预先创建在允许的存储根目录内。挂载目录与外置存储会检查身份标记，避免误写到其他磁盘。WebDAV 使用远端服务地址与独立录像目录。
           </p>
         </template>
 
@@ -2912,11 +2935,7 @@ onBeforeUnmount(() => {
                   </p>
                   <p v-for="l in recovery.library_details" :key="l.id">
                     {{ l.name }} ·
-                    {{
-                      l.type === "s3"
-                        ? l.endpoint + "/" + l.bucket + "/" + l.prefix
-                        : l.path
-                    }}
+                    {{ libraryAddress(l) }}
                   </p>
                 </details>
                 <div class="recovery-preview-actions">
@@ -3055,8 +3074,9 @@ onBeforeUnmount(() => {
               <option value="mount">NAS 挂载目录</option>
               <option value="external">外置存储</option>
               <option value="s3">S3 兼容对象存储</option>
+              <option value="webdav">WebDAV</option>
             </select></label
-          ><label v-if="form.type !== 's3'"
+          ><label v-if="form.type !== 's3' && form.type !== 'webdav'"
             >目录<input
               v-model="form.path"
               placeholder="/绝对路径/录像目录"
@@ -3065,25 +3085,31 @@ onBeforeUnmount(() => {
             ><label
               >服务地址<input
                 v-model="form.endpoint"
-                placeholder="https://s3.example.com"
+                :placeholder="form.type === 'webdav' ? 'https://dav.example.com/remote.php/dav/files/用户名' : 'https://s3.example.com'"
                 required
             /></label>
-            <div class="field-pair">
+            <div v-if="form.type === 's3'" class="field-pair">
               <label>存储桶<input v-model="form.bucket" required /></label
               ><label
                 >区域<input v-model="form.region" placeholder="us-east-1"
               /></label>
             </div>
             <label
-              >对象前缀<input
+              >{{ form.type === 'webdav' ? '录像目录' : '对象前缀' }}<input
                 v-model="form.prefix"
                 placeholder="留空会自动分配独立前缀" /></label
-            ><label
-              >凭据引用<input
-                v-model="form.credential_ref"
-                placeholder="本机配置中的凭据名称"
-                required /></label
-            ><label class="checkbox-label"
+            ><template v-if="form.type === 'webdav'">
+              <label>用户名<input v-model="form.username" autocomplete="off" required maxlength="1024" /></label>
+              <label>密码<input v-model="form.password" type="password" autocomplete="new-password" :required="!form.id" :placeholder="form.id ? '留空保留已保存的密码' : 'WebDAV 密码或应用专用密码'" maxlength="8192" /></label>
+            </template>
+            <template v-else>
+              <label>Access Key<input v-model="form.access_key" autocomplete="off" required maxlength="1024" /></label>
+              <label>Secret Key<input v-model="form.secret_key" type="password" autocomplete="new-password" :required="!form.id" :placeholder="form.id ? '留空保留已保存的密钥' : 'S3 访问密钥'" maxlength="8192" /></label>
+              <label>会话令牌（可选）<input v-model="form.session_token" type="password" autocomplete="new-password" :placeholder="form.has_session_token ? '已保存；留空保留原值' : '临时凭据使用的 Session Token'" maxlength="32768" /></label>
+              <label v-if="form.has_session_token" class="checkbox-label"><input type="checkbox" v-model="form.clear_session_token" />移除已保存的会话令牌</label>
+            </template>
+            <small>密码与密钥保存在本机，不会包含在配置恢复包中。</small>
+            <label v-if="form.type === 's3'" class="checkbox-label"
               ><input
                 type="checkbox"
                 v-model="form.path_style"

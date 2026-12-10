@@ -51,6 +51,50 @@ async function workspace(request, { role = "admin", hash = "#/devices/device-1/r
   await Vue.nextTick();
   return app;
 }
+
+test("WebDAV library form sends credentials once and clears passwords after save or cancel", async () => {
+  const calls = [];
+  const state = {channels: [], libraries: [], policies: [], health: [], jobs: [], alerts: [], notifications: [], backup_policies: [], bookmarks: [], settings: {}};
+  const app = await workspace((path, method, body) => {
+    calls.push({path, method, body: body && {...body}});
+    return Promise.resolve(path === "state" ? state : {});
+  }, {hash: "#libraries"});
+  app.newLibrary();
+  Object.assign(app.form, {name: "WebDAV", type: "webdav", endpoint: "https://dav.example.test/files/user", prefix: "footage", username: "test-user", password: "test-password", secret_key: "wrong-type-secret"});
+  await app.saveLibrary();
+  await Vue.nextTick();
+  const call = calls.find(c => c.path === "libraries" && c.method === "POST");
+  assert.equal(call.body.username, "test-user");
+  assert.equal(call.body.password, "test-password");
+  assert.equal(call.body.secret_key, undefined);
+  assert.equal(app.form.password, undefined);
+  assert.equal(app.form.secret_key, undefined);
+  assert.equal(app.libraryAddress(call.body), "https://dav.example.test/files/user/footage");
+  app.newLibrary();
+  app.form.password = "cancelled-password";
+  app.modal.value = "";
+  await Vue.nextTick();
+  assert.equal(app.form.password, undefined);
+});
+
+test("S3 library edits allow blank secrets and expose the optional session-token removal", async () => {
+  const calls = [];
+  const app = await workspace((path, method, body) => {
+    calls.push({path, method, body: body && {...body}});
+    return Promise.resolve(path === "state" ? {channels: [], libraries: [], health: [], policies: [], settings: {}, jobs: [], alerts: [], backup_policies: [], notifications: [], bookmarks: []} : {});
+  }, {hash: "#libraries"});
+  app.newLibrary({id: "s3-id", name: "S3", type: "s3", endpoint: "https://s3.example.test", bucket: "footage", prefix: "camera", access_key: "test-access", credential_ref: "library:s3-id", has_session_token: true, quota_bytes: 0});
+  assert.equal(app.form.secret_key, undefined);
+  Object.assign(app.form, {secret_key: "", session_token: "", clear_session_token: true, password: "wrong-type-password"});
+  await app.saveLibrary();
+  await Vue.nextTick();
+  const call = calls.find(c => c.path === "libraries/s3-id" && c.method === "PUT");
+  assert.equal(call.body.access_key, "test-access");
+  assert.equal(call.body.secret_key, "");
+  assert.equal(call.body.clear_session_token, true);
+  assert.equal(call.body.password, undefined);
+  assert.equal(app.form.session_token, undefined);
+});
 const segment = {
   id: "test-segment", channel_id: "cam-1", codec: "h264",
   start: "2026-01-02T01:00:00Z", end: "2026-01-02T01:01:00Z",

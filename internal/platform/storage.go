@@ -75,9 +75,12 @@ func (s *Server) validateLibrary(l *Library) error {
 	if l.RetentionDays < 0 || l.RetentionDays > 36500 || l.QuotaBytes < 0 {
 		return errors.New("容量和保留天数不能为负数")
 	}
+	if l.Type == "webdav" {
+		return s.validateWebDAV(l)
+	}
 	if l.Type == "s3" {
 		u, e := url.Parse(l.Endpoint)
-		if e != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || u.RawQuery != "" || (u.Path != "" && u.Path != "/") {
+		if e != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 			return errors.New("对象存储地址应为 http(s)://主机:端口")
 		}
 		l.Endpoint = strings.TrimSuffix(l.Endpoint, "/")
@@ -91,7 +94,7 @@ func (s *Server) validateLibrary(l *Library) error {
 		if !safeKey(l.Prefix) {
 			return errors.New("对象前缀无效")
 		}
-		if _, ok := s.cfg.Credentials[l.CredentialRef]; !ok {
+		if _, e := s.storageCredential(*l); e != nil && l.AccessKey == "" {
 			return errors.New("配置中找不到此凭据引用")
 		}
 		libs, e := readAll[Library](s.store, "libraries")
@@ -140,7 +143,7 @@ func (s *Server) validateLibrary(l *Library) error {
 		return e
 	}
 	for _, other := range libs {
-		if other.ID != l.ID && other.Type != "s3" && (within(other.Path, p) || within(p, other.Path)) {
+		if other.ID != l.ID && !remoteLibrary(other) && (within(other.Path, p) || within(p, other.Path)) {
 			return errors.New("录像库目录不能重叠")
 		}
 	}
@@ -210,8 +213,8 @@ func (s *Server) s3(l Library) (*minio.Client, error) {
 	if e != nil {
 		return nil, e
 	}
-	c, ok := s.cfg.Credentials[l.CredentialRef]
-	if !ok {
+	c, e := s.storageCredential(l)
+	if e != nil {
 		return nil, errors.New("对象存储凭据不可用")
 	}
 	lookup := minio.BucketLookupAuto
@@ -219,6 +222,9 @@ func (s *Server) s3(l Library) (*minio.Client, error) {
 		lookup = minio.BucketLookupPath
 	}
 	key := l.Endpoint + "|" + l.Region + "|" + l.CredentialRef + "|" + fmt.Sprint(l.PathStyle)
+	secret, _ := json.Marshal(c)
+	fingerprint := sha256.Sum256(secret)
+	key += "|" + hex.EncodeToString(fingerprint[:])
 	s.storageMu.Lock()
 	defer s.storageMu.Unlock()
 	if cached, ok := s.s3Clients[l.ID]; ok {
@@ -243,6 +249,13 @@ func objectKey(l Library, key string) string { return strings.TrimSuffix(l.Prefi
 func (s *Server) readObject(ctx context.Context, l Library, key string) (io.ReadCloser, error) {
 	if !safeKey(key) {
 		return nil, errors.New("无效文件路径")
+	}
+	if l.Type == "webdav" {
+		c, err := s.webdav(l)
+		if err != nil {
+			return nil, err
+		}
+		return c.read(ctx, key)
 	}
 	if l.Type == "s3" {
 		c, e := s.s3(l)
@@ -273,6 +286,13 @@ func (s *Server) writeObject(ctx context.Context, l Library, key string, r io.Re
 	}
 	if !safeKey(key) {
 		return errors.New("无效文件路径")
+	}
+	if l.Type == "webdav" {
+		c, err := s.webdav(l)
+		if err != nil {
+			return err
+		}
+		return c.write(ctx, l, key, r, size)
 	}
 	if l.Type == "s3" {
 		c, e := s.s3(l)
@@ -315,6 +335,13 @@ func (s *Server) writeObject(ctx context.Context, l Library, key string, r io.Re
 func (s *Server) deleteObject(ctx context.Context, l Library, key string) error {
 	if !safeKey(key) || !l.Writable {
 		return errors.New("禁止删除此文件")
+	}
+	if l.Type == "webdav" {
+		c, err := s.webdav(l)
+		if err != nil {
+			return err
+		}
+		return c.remove(ctx, key)
 	}
 	if l.Type == "s3" {
 		c, e := s.s3(l)
@@ -372,7 +399,7 @@ func (s *Server) libraryUsed(id string) int64 {
 func (s *Server) libraryNeedsSpace(l Library, additional, replaced int64) (bool, bool) {
 	quotaExceeded := l.QuotaBytes > 0 && s.libraryUsed(l.ID)-replaced+additional > l.QuotaBytes
 	diskLow := false
-	if l.Type != "s3" {
+	if !remoteLibrary(l) {
 		need := uint64(128 << 20)
 		if additional > 0 {
 			need += uint64(additional)
@@ -596,7 +623,20 @@ func (s *Server) saveCopy(ctx context.Context, seg Segment, l Library, key, file
 	return loc, s.store.saveSegment(seg, loc)
 }
 func (s *Server) checkLibrary(ctx context.Context, l Library) error {
-	if l.Type == "s3" {
+	if l.Type == "webdav" {
+		c, e := s.webdav(l)
+		if e != nil {
+			return e
+		}
+		if l.Writable {
+			if e = c.ensureRoot(ctx, l); e != nil {
+				return e
+			}
+		}
+		if _, e = c.list(ctx, "", "0"); e != nil {
+			return e
+		}
+	} else if l.Type == "s3" {
 		c, e := s.s3(l)
 		if e != nil {
 			return errors.New("对象存储凭据或地址无效")
@@ -615,7 +655,7 @@ func (s *Server) checkLibrary(ctx context.Context, l Library) error {
 	if !l.Writable {
 		return nil
 	}
-	if l.Type != "s3" {
+	if !remoteLibrary(l) {
 		if free, e := s.freeBytes(l.Path); e == nil && free < 128<<20 {
 			return errors.New("存储卷可用空间不足 128 MB")
 		}
@@ -626,13 +666,23 @@ func (s *Server) checkLibrary(ctx context.Context, l Library) error {
 	if e := s.writeObject(ctx, l, key, bytes.NewReader(b), int64(len(b)), hex.EncodeToString(h[:])); e != nil {
 		return errors.New("录像库写入检测失败")
 	}
-	defer s.deleteObject(ctx, l, key)
 	if e := s.verifyObject(ctx, l, key, int64(len(b)), hex.EncodeToString(h[:])); e != nil {
+		_ = s.deleteObject(ctx, l, key)
 		return errors.New("录像库读取校验失败")
+	}
+	if e := s.deleteObject(ctx, l, key); e != nil {
+		return errors.New("录像库删除检测失败")
 	}
 	return nil
 }
 func (s *Server) manifestKeys(ctx context.Context, l Library, visit func(string) error) error {
+	if l.Type == "webdav" {
+		c, e := s.webdav(l)
+		if e != nil {
+			return e
+		}
+		return c.manifests(ctx, visit)
+	}
 	if l.Type == "s3" {
 		c, e := s.s3(l)
 		if e != nil {
