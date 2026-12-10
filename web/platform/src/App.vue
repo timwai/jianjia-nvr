@@ -122,7 +122,7 @@ const titles: Item = {
   overview: ["运行总览", "查看摄像头、录像和备份的实际状态。"],
   live: ["实时画面", "选择画面开始观看，可同时查看双镜头。"],
   recordings: ["录像回放", "时间轴合并所有录像库中的副本。"],
-  libraries: ["录像库", "管理本地、挂载目录、外置存储、对象存储与 WebDAV。"],
+  libraries: ["录像库", "管理本地、挂载目录、SMB 共享、外置存储、对象存储与 WebDAV。"],
   backups: ["备份策略", "配置自动备份，保留录像副本、配置与时间轴索引。"],
   tasks: ["任务记录", "分类查看任务进展，停止任务或清理历史记录。"],
   settings: ["系统设置", "配置摄像头录像、告警静默与索引恢复。"],
@@ -2580,9 +2580,9 @@ onBeforeUnmount(() => {
                 <span class="storage-icon"
                   ><Icon
                     :name="
-                      l.type === 's3' || l.type === 'webdav' || l.type === 'smb'
+                      l.type === 's3' || l.type === 'webdav'
                         ? 'cloud'
-                        : l.type === 'mount'
+                        : l.type === 'mount' || l.type === 'smb'
                           ? 'folderNetwork'
                           : 'hardDrive'
                     " /></span
@@ -2664,11 +2664,11 @@ onBeforeUnmount(() => {
             <button class="add-library" @click="newLibrary()">
               <span class="add-library-icon"><Icon name="plus" /></span
               ><strong>添加一个录像库</strong
-              ><small>本地 · 挂载目录 · 外置 · S3 · WebDAV</small>
+              ><small>本地 · NAS · SMB · 外置 · S3 · WebDAV</small>
             </button>
           </section>
           <p class="footnote">
-            本地目录需要预先创建在允许的存储根目录内。挂载目录与外置存储会检查身份标记，避免误写到其他磁盘。WebDAV 使用远端服务地址与独立录像目录。
+            本地目录需要预先创建在允许的存储根目录内。挂载目录与外置存储会检查身份标记，避免误写到其他磁盘。SMB 共享在页面填写服务器与账号，无需预先挂载。WebDAV 使用服务地址与独立录像目录。
           </p>
         </template>
 
