@@ -2,12 +2,16 @@ package platform
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -108,4 +112,80 @@ func TestExternalDAVNativeRangeReplay(t *testing.T) {
 	if _, err = s.probe(ctx, j.Artifact); err != nil {
 		t.Fatal("unplayable HLS", err)
 	}
+}
+
+// Read-only diagnostic of an existing archived recording; never writes to the
+// remote library. All generated media and diagnostics live in t.TempDir.
+func TestExternalExistingDAVReplay(t *testing.T) {
+	endpoint, credFile, key := os.Getenv("JIANJIA_TEST_DAV"), os.Getenv("JIANJIA_TEST_DAV_CREDENTIAL_FILE"), os.Getenv("JIANJIA_TEST_DAV_EXISTING_KEY")
+	if endpoint == "" || credFile == "" || key == "" {
+		t.Skip("requires explicit existing-recording test configuration")
+	}
+	s := testServer(t)
+	var credential Credential
+	raw, err := os.ReadFile(credFile)
+	if err != nil || json.Unmarshal(raw, &credential) != nil {
+		t.Fatal("credential unavailable")
+	}
+	s.cfg.Credentials["external-dav"] = credential
+	l := Library{ID: uid(), Name: "Read-only existing DAV", Type: "webdav", Endpoint: endpoint, Prefix: "video", CredentialRef: "external-dav"}
+	if err = s.validateLibrary(&l); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.store.put("libraries", l.ID, l)
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
+	defer cancel()
+	c, err := s.webdav(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.read(ctx, key+".meta.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m manifest
+	err = json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&m)
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Location.LibraryID = l.ID
+	m.Location.ID = stable(l.ID + ":" + key)
+	m.Location.State = "verified"
+	if err = s.store.saveSegment(m.Segment, m.Location); err != nil {
+		t.Fatal(err)
+	}
+	// First verify the entire range path against the archived digest.
+	input, closeSource, err := s.remoteReplaySource(ctx, l, m.Location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.Get(input)
+	if err != nil {
+		closeSource()
+		t.Fatal(err)
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, response.Body)
+	response.Body.Close()
+	closeSource()
+	if err != nil || n != m.Location.Size || hex.EncodeToString(h.Sum(nil)) != m.Location.SHA256 {
+		t.Fatal("range path checksum mismatch", err)
+	}
+	t.Log("Range path complete SHA-256 matches")
+	ffmpeg, err := exec.LookPath(s.cfg.FFmpeg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := filepath.Join(s.cfg.DataDir, "ffmpeg.stderr")
+	wrapper := filepath.Join(s.cfg.DataDir, "diagnostic-ffmpeg")
+	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'" }
+	_ = os.WriteFile(wrapper, []byte("#!/bin/sh\nexec "+quote(ffmpeg)+" \"$@\" 2> "+quote(stderr)+"\n"), 0700)
+	s.cfg.FFmpeg = wrapper
+	j := Job{ID: uid(), Kind: "replay", Source: m.Location.ID, PlaybackMode: "native", State: "running"}
+	if err = s.makeClip(ctx, &j); err != nil {
+		detail, _ := os.ReadFile(stderr)
+		t.Fatalf("native replay: %v; diagnostic: %s", err, regexp.MustCompile(`http://127\.0\.0\.1:[^\s]+`).ReplaceAll(detail, []byte("[loopback media]")))
+	}
+	t.Log("Existing recording native HLS generated")
 }

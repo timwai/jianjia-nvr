@@ -60,6 +60,9 @@ func publicReadIP(ip netip.Addr) bool {
 	return true
 }
 
+var errDAVReadConnection = errors.New("WebDAV 下载连接暂时失败")
+var errRetryableDAVRead = errors.New("WebDAV 下载内容暂时不可用")
+
 var errPrivateReadRedirect = errors.New("拒绝下载链接访问私有网络，请使用 WebDAV 本机代理")
 
 func dialPublicRead(ctx context.Context, network, address string) (net.Conn, error) {
@@ -137,7 +140,7 @@ func (c *webdavClient) readRequest(ctx context.Context, method, key string, head
 				if errors.Is(err, errPrivateReadRedirect) {
 					return nil, link, errPrivateReadRedirect
 				}
-				return nil, link, errors.New("WebDAV 下载连接失败，请检查服务地址或直链访问权限")
+				return nil, link, errDAVReadConnection
 			}
 			// An expired cached signed URL is resolved through DAV once, never retried
 			// indefinitely or persisted in job errors.
@@ -195,6 +198,27 @@ func (f *davRangeFile) Close() error { return nil }
 func (f *davRangeFile) ReadAt(p []byte, off int64) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	for attempt := 0; ; attempt++ {
+		n, err := f.readAt(p, off)
+		if err == nil || off >= 0 && off < f.size && int64(n) == min(int64(len(p)), f.size-off) {
+			return n, err
+		}
+		if f.ctx.Err() != nil {
+			return n, f.ctx.Err()
+		}
+		if attempt >= 2 || (!errors.Is(err, errDAVReadConnection) && !errors.Is(err, errRetryableDAVRead)) {
+			return n, err
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 500 * time.Millisecond)
+		select {
+		case <-f.ctx.Done():
+			timer.Stop()
+			return n, f.ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+func (f *davRangeFile) readAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, errors.New("录像读取位置无效")
 	}
@@ -218,6 +242,9 @@ func (f *davRangeFile) ReadAt(p []byte, off int64) (int, error) {
 	if resp.StatusCode == 200 {
 		return 0, errRangeUnsupported
 	}
+	if resp.StatusCode == 429 || resp.StatusCode >= 500 && resp.StatusCode <= 599 {
+		return 0, errRetryableDAVRead
+	}
 	if resp.StatusCode != 206 {
 		return 0, webdavStatus(resp.StatusCode)
 	}
@@ -234,7 +261,10 @@ func (f *davRangeFile) ReadAt(p []byte, off int64) (int, error) {
 	}
 	n, err := io.ReadFull(resp.Body, p[:int(end-off+1)])
 	if err != nil {
-		return n, err
+		if f.ctx.Err() != nil {
+			return n, f.ctx.Err()
+		}
+		return n, errRetryableDAVRead
 	}
 	if n < len(p) {
 		return n, io.EOF
